@@ -157,5 +157,29 @@ class RasterCoverageOverlayTests(unittest.TestCase):
         self.assertTrue(overlay._lines.asGeometry().isEmpty())
         self.assertTrue(overlay._line_halo.asGeometry().isEmpty())
 
+    def test_suppressed_mesh_keeps_shape_and_follows_updates(self):
+        canvas = self._canvas()
+        overlay = RasterCoverageOverlay(
+            canvas, "#2474d8", direction=1,
+            line_halo_color=COVERAGE_HALO_COLOR, line_halo_px=COVERAGE_HALO_PX)
+        overlay.set_geometry(
+            QgsGeometry.fromRect(QgsRectangle(10, 10, 90, 90)), self.crs)
+
+        overlay.set_suppressed(True)
+        self.assertTrue(overlay._lines.asGeometry().isEmpty())
+        self.assertTrue(overlay._outline.asGeometry().isEmpty())
+
+        # A new footprint arriving while hidden is drawn once shown again.
+        overlay.set_geometry(
+            QgsGeometry.fromRect(QgsRectangle(20, 20, 40, 40)), self.crs)
+        self.assertTrue(overlay._lines.asGeometry().isEmpty())
+
+        overlay.set_suppressed(False)
+        self.assertFalse(overlay._lines.asGeometry().isEmpty())
+        bounds = overlay._outline.asGeometry().boundingBox()
+        self.assertAlmostEqual(bounds.xMinimum(), 20.0, places=6)
+        self.assertAlmostEqual(bounds.xMaximum(), 40.0, places=6)
+
+
 if __name__ == "__main__":
     unittest.main()

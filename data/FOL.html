@@ -319,9 +319,9 @@ All parameters describe the properties of the "topsoil down to the hard layer".<
 </table>
 
 <h4>How to read this judgment</h4>
-<div class="legend-row"><span class="legend-name">Slope Stability (slope)</span><span class="lg" style="background:#6abb84">10°</span><span class="lg" style="background:#c5e69e">13°</span><span class="lg" style="background:#dff1b7">20°</span><span class="lg" style="background:#f8fcd0">41°</span><span class="lg" style="background:#f4debb">61°</span></div>
-<p>The soil settings are the same for the whole run, so the colour follows the slope angle. The legend shows the slope angle at each colour for that run's settings; changing φ', c', z or m changes the angles.
-Above: φ' 33°, c' 2 kPa, z 0.5 m, m 0.5 — slopes steeper than 41° are unstable (FS below 1). Very steep slopes (around 60° or more) appear more stable again.
+<div class="legend-row"><span class="legend-name">Slope Stability (slope)</span><span class="lg" style="background:#6abb84">10°</span><span class="lg" style="background:#c5e69e">13°</span><span class="lg" style="background:#dff1b7">20°</span><span class="lg" style="background:#f8fcd0">41°</span><span class="lg" style="background:#edd9bb">61°</span></div>
+<p>The legend angles are calculated for each run from its soil settings (φ', c', z, m); changing them changes the angles.
+Above: φ' 33°, c' 2 kPa, z 0.5 m, m 0.5 — with these settings, slopes steeper than 41° are unstable (FS below 1). Very steep slopes (around 60° or more) appear more stable again.
 These angles are not the road-construction slope classes (see below).</p>
 <div class="note">
 The plugin looks at the stability of the mountainside <em>before</em> a forest road is built (the natural slope). "Caution" means that slope is already on the more failure-prone side — it is not a statement about what angle a forest road can or cannot be built on. Construction-guideline slope classes (e.g. Japan's 25°/35° bands) are a guide to earthwork volume and whether structures are needed once a road is built — a different question. Do not compare the two numbers directly. Planning a forest road also involves conditions the plugin does not look at: securing fill material, disposing of surplus soil, handling stumps and roots, drainage, and more.
@@ -509,7 +509,7 @@ USDA NRCS National Engineering Handbook, Part 630.</p>
 <h2>Feature Descriptions</h2>
 
 <h3>Slope Stability</h3>
-<div class="legend-row"><span class="legend-name">Slope Stability (slope)</span><span class="lg" style="background:#6abb84">10°</span><span class="lg" style="background:#c5e69e">13°</span><span class="lg" style="background:#dff1b7">20°</span><span class="lg" style="background:#f8fcd0">41°</span><span class="lg" style="background:#f4debb">61°</span></div>
+<div class="legend-row"><span class="legend-name">Slope Stability (slope)</span><span class="lg" style="background:#6abb84">10°</span><span class="lg" style="background:#c5e69e">13°</span><span class="lg" style="background:#dff1b7">20°</span><span class="lg" style="background:#f8fcd0">41°</span><span class="lg" style="background:#edd9bb">61°</span></div>
 <ul>
   <li>Greener is more stable; the paler and redder, the more prone to failure. The legend angles are a guide for that run's settings.</li>
   <li>In the example above (friction angle 33°, cohesion 2 kPa, soil depth 0.5 m, saturation 0.5), slopes steeper than 41° are unstable. Above about 60°, slopes appear more stable again (a property of the formula).</li>
@@ -884,8 +884,8 @@ FS は傾斜角・内部摩擦角・粘着力・土壌深度・飽和率から�
 </table>
 
 <h4>この判定の見方</h4>
-<div class="legend-row"><span class="legend-name">Slope Stability (slope)</span><span class="lg" style="background:#6abb84">10°</span><span class="lg" style="background:#c5e69e">13°</span><span class="lg" style="background:#dff1b7">20°</span><span class="lg" style="background:#f8fcd0">41°</span><span class="lg" style="background:#f4debb">61°</span></div>
-<p>土質の設定は解析全体で同じなので、色は傾斜で決まります。凡例は、その解析の設定で各色になる傾斜角です。φ'・c'・z・m を変えると角度も変わります。上は φ' 33°・c' 2 kPa・z 0.5 m・m 0.5 の例で、41° より急な斜面が不安定（FS 1 未満）です。極端な急斜面（約 60° 以上）は、逆に安定側に見えます。この角度は、作業道の傾斜区分とは別のものです（下記）。</p>
+<div class="legend-row"><span class="legend-name">Slope Stability (slope)</span><span class="lg" style="background:#6abb84">10°</span><span class="lg" style="background:#c5e69e">13°</span><span class="lg" style="background:#dff1b7">20°</span><span class="lg" style="background:#f8fcd0">41°</span><span class="lg" style="background:#edd9bb">61°</span></div>
+<p>凡例の角度は、解析ごとに土質の設定（φ'・c'・z・m）から計算します。設定を変えると、凡例の角度区分も変わります。上は φ' 33°・c' 2 kPa・z 0.5 m・m 0.5 の例で、この設定では 41° より急な斜面が不安定（FS 1 未満）です。極端な急斜面（約 60° 以上）は、逆に安定側に見えます。この角度は、作業道の傾斜区分とは別のものです（下記）。</p>
 <div class="note">
 プラグインが見ているのは、作業道を作る前の山林（自然斜面）の安定度です。「要注意」は、その斜面がもともと崩れやすい側にあるという意味で、作業道を作れる・作れない角度ではありません。作設指針の傾斜区分（25°・35°）は、作業道を作ったときの土工量や構造物の要否からみた目安で、見ている対象が異なります。数値を並べて比べないでください。作業道の計画では、盛土に使う土の確保、余った土の処理、根株の処理、排水など、プラグインでは見ない条件も検討します。
 </div>
@@ -1053,7 +1053,7 @@ USDA NRCS National Engineering Handbook, Part 630。</p>
 <h2>機能説明</h2>
 
 <h3>斜面安定</h3>
-<div class="legend-row"><span class="legend-name">Slope Stability (slope)</span><span class="lg" style="background:#6abb84">10°</span><span class="lg" style="background:#c5e69e">13°</span><span class="lg" style="background:#dff1b7">20°</span><span class="lg" style="background:#f8fcd0">41°</span><span class="lg" style="background:#f4debb">61°</span></div>
+<div class="legend-row"><span class="legend-name">Slope Stability (slope)</span><span class="lg" style="background:#6abb84">10°</span><span class="lg" style="background:#c5e69e">13°</span><span class="lg" style="background:#dff1b7">20°</span><span class="lg" style="background:#f8fcd0">41°</span><span class="lg" style="background:#edd9bb">61°</span></div>
 <ul>
   <li>緑ほど安定、淡い黄から赤みが出るほど崩れやすい斜面です。凡例の角度は、その解析の設定での目安です。</li>
   <li>上の例（内部摩擦角 33°・粘着力 2 kPa・土層深 0.5 m・飽和率 0.5）では、41° より急な斜面が不安定です。ただし約 60° を超えると、逆に安定側に見えます（計算式の性質）。</li>

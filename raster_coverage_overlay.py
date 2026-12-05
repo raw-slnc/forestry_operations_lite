@@ -102,6 +102,9 @@ class RasterCoverageOverlay:
         self._geometry = None
         self._crs = None
         self._exclusion_loaders = ()
+        # 解析を見ている間は描かない。範囲の更新は受け付けて覚えておき、
+        # 戻したときに最新の範囲で描く。
+        self._suppressed = False
 
         line_color = QColor(color)
         line_color.setAlpha(145)
@@ -145,6 +148,14 @@ class RasterCoverageOverlay:
         self._exclusion_loaders = tuple(loader for loader in loaders if loader is not None)
         self.redraw()
 
+    def set_suppressed(self, suppressed):
+        """Hide the mesh without forgetting its shape (True), or draw it again."""
+        suppressed = bool(suppressed)
+        if suppressed == self._suppressed:
+            return
+        self._suppressed = suppressed
+        self.redraw()
+
     def reset(self):
         self._geometry = None
         self._crs = None
@@ -158,7 +169,7 @@ class RasterCoverageOverlay:
             self._line_halo.reset(Qgis.GeometryType.Line)
         self._lines.reset(Qgis.GeometryType.Line)
         self._outline.reset(Qgis.GeometryType.Line)
-        if self._geometry is None or self._geometry.isEmpty():
+        if self._suppressed or self._geometry is None or self._geometry.isEmpty():
             return
 
         area = QgsGeometry(self._geometry)

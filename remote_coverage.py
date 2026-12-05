@@ -1,13 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Lightweight pre-fetch coverage for overseas elevation sources.
+"""Lightweight pre-fetch coverage for auto-fetched elevation sources.
 
-France and New Zealand use compact one-bit tile masks generated from the
-providers' own published tile indexes.  AHN4 covers the Netherlands, so its
-shape comes from the world map bundled with QGIS.  Only the small part below
-the preview is polygonized; no elevation raster is downloaded here.
+France, New Zealand and Nagano Prefecture use compact one-bit tile masks
+generated from the providers' own published tile indexes (Nagano: the entries
+of every published ZIP, read for QLAE on 2026-11-30 and copied here).  AHN4
+covers the Netherlands, so its shape comes from the world map bundled with
+QGIS.  Only the small part below the preview is polygonized; no elevation
+raster is downloaded here.
 
 The coverage is a guide to fetchable tiles.  A published tile can still hold
-NoData cells (for example restricted areas in France).
+NoData cells (for example restricted areas in France).  FOL's Nagano fetch
+still uses its own older indexes, so a tile on a municipal border may be
+shown here but fetched only in part.
 """
 
 import json
@@ -37,15 +41,20 @@ SENTINEL_KEYS = {
     "__IGN_LIDARHD_MNT__": "ign_mnt",
     "__IGN_LIDARHD_MNS__": "ign_mnt",
     "__LINZ_DEM_1M__": "linz_dem",
+    "__NAGANO_SABO_DEM__": "nagano_sabo",
+    "__NAGANO_SABO_DSM__": "nagano_sabo",
+    "__NAGANO_RINMU_DEM__": "nagano_rinmu",
 }
 
 # Tile sizes in each source CRS.  The masks contain one bit per provider tile.
 _GRIDS = {
     "ign_mnt": {"cell_w": 1000.0, "cell_h": 1000.0},
     "linz_dem": {"cell_w": 24000.0, "cell_h": 36000.0},
+    "nagano_sabo": {"cell_w": 3000.0, "cell_h": 2500.0},
+    "nagano_rinmu": {"cell_w": 1000.0, "cell_h": 750.0},
 }
 
-_SOURCE_ORDER = ("ahn_dtm", "ign_mnt", "linz_dem")
+_SOURCE_ORDER = ("ahn_dtm", "ign_mnt", "linz_dem", "nagano_sabo", "nagano_rinmu")
 _cache = {}
 
 
@@ -156,6 +165,47 @@ def _country_geometry(code):
         found = None
     _cache[cache_key] = found
     return found
+
+
+def _region_outline(key):
+    """``(geometry, CRS)`` of a whole-region source's outline, or None.
+
+    VIRTUAL SHIZUOKA covers all of Shizuoka Prefecture, so its outline is the
+    prefecture's (MLIT N03 2025, simplified; copied from QLAE)."""
+    cache_key = "region:" + key
+    if cache_key not in _cache:
+        found = None
+        try:
+            with open(os.path.join(_DATA_DIR, key + "_region.json"),
+                      encoding="utf-8") as handle:
+                data = json.load(handle)
+            geometry = QgsGeometry.fromWkt(data["wkt"])
+            crs = QgsCoordinateReferenceSystem("EPSG:{}".format(int(data["epsg"])))
+            if not geometry.isEmpty() and crs.isValid():
+                found = (geometry, crs)
+        except (OSError, ValueError, KeyError):
+            found = None
+        _cache[cache_key] = found
+    return _cache[cache_key]
+
+
+def canvas_overlaps_region(key, canvas):
+    """True/False whether the preview touches the region; None if unknown."""
+    outline = _region_outline(key)
+    if outline is None or canvas is None:
+        return None
+    extent = canvas.extent()
+    canvas_crs = canvas.mapSettings().destinationCrs()
+    if extent.isEmpty() or not canvas_crs.isValid():
+        return None
+    geometry, region_crs = outline
+    try:
+        box = QgsCoordinateTransform(
+            canvas_crs, region_crs, QgsProject.instance().transformContext()
+        ).transformBoundingBox(extent)
+    except QgsCsException:
+        return None
+    return geometry.intersects(QgsGeometry.fromRect(box))
 
 
 def coverage_shape(key, canvas, margin_tiles=1):

@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 import unittest
 from unittest import mock
 import zipfile
@@ -17,6 +17,15 @@ from forestry_operations_lite.terrain.dem_loader import DEMLoader
 from forestry_operations_lite.analysis_worker import TerrainAnalysisWorker
 from forestry_operations_lite import dem_worker
 from forestry_operations_lite import forestry_operations_lite_dockwidget as ui
+
+
+def _gc_dummy(**fields):
+    """_gc_dem_cache に渡す仮の部品。Named Export の DEM を守る本物の処理も結び付ける。"""
+    widget = ui.ForestryOperationsLiteDockWidget
+    dummy = SimpleNamespace(_ARCHIVE_DIR=widget._ARCHIVE_DIR, **fields)
+    dummy._archive_dems_not_yet_copied = MethodType(
+        widget._archive_dems_not_yet_copied, dummy)
+    return dummy
 
 
 def raster(data, gt=(0, 1, 0, 12, 0, -1), epsg=6676, nodata=-9999):
@@ -184,7 +193,7 @@ class RecoveryAndRecordTests(unittest.TestCase):
                 "dem_path": str(dem),
                 "flow_coefficients": {"dsm": {"path": str(dsm)}},
             }))
-            dummy = SimpleNamespace(
+            dummy = _gc_dummy(
                 _terrain_output_dir=lambda: folder,
                 _scan_analysis_numbers=lambda: ["001"] if run.exists() else [],
                 _dem_actual_path="",
@@ -209,7 +218,7 @@ class RecoveryAndRecordTests(unittest.TestCase):
             remote.mkdir()
             dsm = remote / "ign_lidarhd_mns_20261101_120000.tif"
             dsm.write_bytes(b"test")
-            dummy = SimpleNamespace(
+            dummy = _gc_dummy(
                 _terrain_output_dir=lambda: folder,
                 _scan_analysis_numbers=lambda: [],
                 _dem_actual_path="",

@@ -876,16 +876,20 @@ class DemBrowserDialog(QtWidgets.QDialog):
 
         from qgis.PyQt.QtGui import QColor, QFont
         filter_on = self._chk_filter.isChecked()
+        # GSI・Terrarium・Copernicus は DEM（地表面）の取得元で、DSM 側には取得の処理が
+        # 無い。DSM から開いたときは出さない（選ぶと項目名がファイルのパス扱いになる）。
+        dem_mode = self._mode == "dem"
 
         # ── GSI タイル（日本域のみ）──
-        if self._canvas_overlaps_japan():
+        if dem_mode and self._canvas_overlaps_japan():
             sec = QtWidgets.QListWidgetItem("── GSI Elevation Tiles (Japan) ──────")
             sec.setFlags(Qt.ItemFlag.NoItemFlags)
             sec.setForeground(QColor("#1a5276"))
             f2 = QFont(); f2.setBold(True)
             sec.setFont(f2)
             self._list.addItem(sec)
-        for sentinel, label, _ in (self._GSI_ITEMS if self._canvas_overlaps_japan() else []):
+        for sentinel, label, _ in (self._GSI_ITEMS
+                                   if dem_mode and self._canvas_overlaps_japan() else []):
             item = QtWidgets.QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, sentinel)
             f = QFont(); f.setBold(True)
@@ -893,14 +897,15 @@ class DemBrowserDialog(QtWidgets.QDialog):
             item.setForeground(QColor("#1a5276"))
             self._list.addItem(item)
 
-        # ── AWS Terrarium タイル（全球・常時表示）──
-        sec_ter = QtWidgets.QListWidgetItem("── Global DEM Tiles (AWS Terrarium) ──")
-        sec_ter.setFlags(Qt.ItemFlag.NoItemFlags)
-        sec_ter.setForeground(QColor("#1a5276"))
-        f5 = QFont(); f5.setBold(True)
-        sec_ter.setFont(f5)
-        self._list.addItem(sec_ter)
-        for sentinel, label, _ in self._TERRARIUM_ITEMS:
+        # ── AWS Terrarium タイル（全球・DEMモードでは常時表示）──
+        if dem_mode:
+            sec_ter = QtWidgets.QListWidgetItem("── Global DEM Tiles (AWS Terrarium) ──")
+            sec_ter.setFlags(Qt.ItemFlag.NoItemFlags)
+            sec_ter.setForeground(QColor("#1a5276"))
+            f5 = QFont(); f5.setBold(True)
+            sec_ter.setFont(f5)
+            self._list.addItem(sec_ter)
+        for sentinel, label, _ in (self._TERRARIUM_ITEMS if dem_mode else []):
             item = QtWidgets.QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, sentinel)
             f = QFont(); f.setBold(True)
@@ -1015,14 +1020,15 @@ class DemBrowserDialog(QtWidgets.QDialog):
             except OSError:
                 self._lbl_info.setText("Cannot read folder")
 
-        # ── Copernicus GLO-30（全球：常に表示）──
-        sec_cop = QtWidgets.QListWidgetItem("── Copernicus DEM (Global) ───────────")
-        sec_cop.setFlags(Qt.ItemFlag.NoItemFlags)
-        sec_cop.setForeground(QColor("#7b4f00"))
-        f4 = QFont(); f4.setBold(True)
-        sec_cop.setFont(f4)
-        self._list.addItem(sec_cop)
-        for sentinel, label, _url, _info in self._COPERNICUS_ITEMS:
+        # ── Copernicus GLO-30（全球：DEMモードでは常に表示）──
+        if dem_mode:
+            sec_cop = QtWidgets.QListWidgetItem("── Copernicus DEM (Global) ───────────")
+            sec_cop.setFlags(Qt.ItemFlag.NoItemFlags)
+            sec_cop.setForeground(QColor("#7b4f00"))
+            f4 = QFont(); f4.setBold(True)
+            sec_cop.setFont(f4)
+            self._list.addItem(sec_cop)
+        for sentinel, label, _url, _info in (self._COPERNICUS_ITEMS if dem_mode else []):
             item = QtWidgets.QListWidgetItem(label)
             item.setData(Qt.ItemDataRole.UserRole, sentinel)
             f = QFont(); f.setBold(True)
@@ -1064,14 +1070,24 @@ class DemBrowserDialog(QtWidgets.QDialog):
                 _vs_item("🌿  VS LP → DSM  0.5m  (Shizuoka, auto-fetch)", self.VS_LP_GROUND_SENTINEL)
 
         # ── 長野県 DEM（DEMモードのみ。砂防課はDCHMからDSM自動生成、林務部はDSMなし）──
+        # 選ぶとすぐ取得が始まるので、プレビューの下にその取得元のタイルがある
+        # ものだけを出す（黄色の網目と同じ範囲の判定。海外の公開 DEM と同じ）。
+        nagano_items = []
         if self._mode == "dem" and self._canvas_overlaps_nagano():
+            from .remote_coverage import available_shape_for_sentinel
+            nagano_items = [
+                entry for entry in self._NAGANO_ITEMS
+                if available_shape_for_sentinel(entry[0], self._canvas, margin_tiles=0)
+                is not None
+            ]
+        if nagano_items:
             sec_nagano = QtWidgets.QListWidgetItem("── Nagano Prefecture open-data DEM (Nagano) ──")
             sec_nagano.setFlags(Qt.ItemFlag.NoItemFlags)
             sec_nagano.setForeground(QColor("#7a4a1a"))
             f_nagano = QFont(); f_nagano.setBold(True)
             sec_nagano.setFont(f_nagano)
             self._list.addItem(sec_nagano)
-            for sentinel, label, _url, _info in self._NAGANO_ITEMS:
+            for sentinel, label, _url, _info in nagano_items:
                 item = QtWidgets.QListWidgetItem(label)
                 item.setData(Qt.ItemDataRole.UserRole, sentinel)
                 f = QFont(); f.setBold(True)
@@ -1350,12 +1366,17 @@ class DemBrowserDialog(QtWidgets.QDialog):
             xform = QgsCoordinateTransform(canvas_crs, wgs84, QgsProject.instance())
             ext84 = xform.transformBoundingBox(self._canvas.extent())
             lon_min, lat_min, lon_max, lat_max = self._VS_BBOX_WGS84
-            return not (
-                ext84.xMaximum() < lon_min or ext84.xMinimum() > lon_max
-                or ext84.yMaximum() < lat_min or ext84.yMinimum() > lat_max
-            )
+            if (ext84.xMaximum() < lon_min or ext84.xMinimum() > lon_max
+                    or ext84.yMaximum() < lat_min or ext84.yMinimum() > lat_max):
+                return False
         except Exception:
             return True
+        # 外接長方形の中でも、隣の県（長野・山梨・愛知・神奈川）だけを見ている
+        # ことがある。選ぶとすぐ取得が始まるので、静岡県の県境で確かめる
+        # （QLAE と同じ県境）。判定できないときは従来どおり表示する。
+        from .remote_coverage import canvas_overlaps_region
+        overlaps = canvas_overlaps_region("vs_lp", self._canvas)
+        return True if overlaps is None else overlaps
 
     def _canvas_overlaps_nagano(self):
         """プレビューキャンバスの範囲が長野県DEMエリアと重なるか確認。"""
@@ -1653,9 +1674,13 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     @_terrain_loader.setter
     def _terrain_loader(self, loader):
         self._terrain_loader_value = loader
+        if loader is not None:
+            # 取り直した（または別の DEM を読んだ）ので、前に取得した範囲は引き継がない
+            self._kept_dem_loader = None
         overlay = getattr(self, "_dem_coverage_overlay", None)
         if overlay is not None:
-            overlay.set_loader(loader)
+            overlay.set_loader(loader if loader is not None
+                               else self._kept_loader("_kept_dem_loader"))
         self._sync_remote_coverage_exclusions()
         self._schedule_remote_coverage_update()
 
@@ -1666,18 +1691,87 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     @_dsm_loader.setter
     def _dsm_loader(self, loader):
         self._dsm_loader_value = loader
+        if loader is not None:
+            self._kept_dsm_loader = None
         overlay = getattr(self, "_dsm_coverage_overlay", None)
         if overlay is not None:
-            overlay.set_loader(loader)
+            overlay.set_loader(loader if loader is not None
+                               else self._kept_loader("_kept_dsm_loader"))
         self._sync_remote_coverage_exclusions()
         self._schedule_remote_coverage_update()
+
+    # Clear しても、取得したファイルを次の取得で使い回す取得元は、その範囲を
+    # 青（DEM）・緑（DSM）のまま残し、使い回せる範囲として示す（次に取得し直すまで）。
+    # 国土地理院タイル・Terrarium は毎回取り直すので残さない。ローカルファイルは
+    # 取得ではないので残さない。
+    _REUSABLE_DEM_SENTINELS = (
+        "__VS_LP_GRID__", "__NAGANO_SABO_DEM__", "__NAGANO_RINMU_DEM__",
+        "__AHN_DTM__", "__IGN_LIDARHD_MNT__", "__LINZ_DEM_1M__",
+    )
+    _REUSABLE_DSM_SENTINELS = (
+        "__VS_LP_GROUND__", "__NAGANO_SABO_DSM__", "__AHN_DSM__", "__IGN_LIDARHD_MNS__",
+    )
+
+    def _kept_loader(self, name):
+        """Clear 後も残している取得範囲の DEMLoader。ファイルが消えていれば None。"""
+        loader = getattr(self, name, None)
+        path = getattr(loader, "path", "") if loader is not None else ""
+        return loader if path and os.path.isfile(path) else None
+
+    def _keep_fetched_footprint(self, which):
+        """Clear の直前に、使い回せる取得元なら今の DEM/DSM の範囲を控える。"""
+        if which == "dem":
+            sentinels, path = self._REUSABLE_DEM_SENTINELS, getattr(self, "_dem_path", "")
+            loader, name = getattr(self, "_terrain_loader_value", None), "_kept_dem_loader"
+        else:
+            sentinels, path = self._REUSABLE_DSM_SENTINELS, getattr(self, "_dsm_path", "")
+            loader, name = getattr(self, "_dsm_loader_value", None), "_kept_dsm_loader"
+        if path in sentinels and loader is not None:
+            setattr(self, name, loader)
+
+    def _refresh_kept_footprints(self):
+        """キャッシュ整理でファイルが消えたら、残していた範囲も消す。"""
+        changed = False
+        for name, overlay_name, current in (
+                ("_kept_dem_loader", "_dem_coverage_overlay", "_terrain_loader_value"),
+                ("_kept_dsm_loader", "_dsm_coverage_overlay", "_dsm_loader_value")):
+            if getattr(self, name, None) is None or self._kept_loader(name) is not None:
+                continue
+            setattr(self, name, None)
+            changed = True
+            overlay = getattr(self, overlay_name, None)
+            if overlay is not None and getattr(self, current, None) is None:
+                overlay.set_loader(None)
+        if changed:
+            self._sync_remote_coverage_exclusions()
+            self._schedule_remote_coverage_update()
+
+    def _set_coverage_suppressed(self, suppressed):
+        """取得範囲の網目（黄・青・緑）をまとめて隠す／戻す。
+
+        解析を見ている間（解析の完了・解析番号の選択）は隠す。戻すのは Data Area
+        ボタンか、DEM・DSM の Clear（選び直す段階に戻ったとき）。解析レイヤーの
+        ボタンを全部オフにしても戻さない。状態は保存しない（開き直すと表示される）。
+        Data Area ボタンの ON/OFF は網目の表示と常にそろえる。"""
+        button = getattr(self, "btnDataArea", None)
+        if button is not None and button.isChecked() == bool(suppressed):
+            with QSignalBlocker(button):
+                button.setChecked(not suppressed)
+        for name in ("_remote_coverage_overlay", "_dem_coverage_overlay",
+                     "_dsm_coverage_overlay"):
+            overlay = getattr(self, name, None)
+            if overlay is not None:
+                overlay.set_suppressed(suppressed)
 
     def _sync_remote_coverage_exclusions(self):
         overlay = getattr(self, "_remote_coverage_overlay", None)
         if overlay is not None:
+            # 黄色の網目は、取得済みの範囲（Clear 後も使い回せる範囲を含む）では出さない
             overlay.set_exclusion_loaders((
                 getattr(self, "_terrain_loader_value", None),
                 getattr(self, "_dsm_loader_value", None),
+                self._kept_loader("_kept_dem_loader"),
+                self._kept_loader("_kept_dsm_loader"),
             ))
 
     def __init__(self, iface, parent=None):
@@ -1950,7 +2044,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._crosshair = CrosshairOverlay(self.preview_canvas)
         self._crosshair.raise_()
 
-        # 海外公開DEMの取得可能範囲。取得前は黄色の粗い網目で示す。読み込み後は
+        # 海外公開DEMと長野県DEMの取得可能範囲。取得前は黄色の粗い網目で示す。読み込み後は
         # その部分を除き、下の青DEM・緑DSMの実取得範囲を優先する。
         from .raster_coverage_overlay import (
             COVERAGE_HALO_COLOR,
@@ -2504,6 +2598,21 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             dm_row3.addWidget(_sp)
             dm_row3.addSpacing(2)
         dm_row3.addStretch(1)
+        # 取得範囲の網目（黄・青・緑）の表示。Fullscreen の下・右寄せ。
+        # 起動時は ON、解析を表示すると自動で OFF。ON に戻すのはこのボタンか、
+        # DEM・DSM の Clear（_set_coverage_suppressed がボタンの状態もそろえる）。
+        self.btnDataArea = QtWidgets.QPushButton("Data Area")
+        self.btnDataArea.setCheckable(True)
+        self.btnDataArea.setChecked(True)
+        self.btnDataArea.setStyleSheet(self._BTN_STYLE_LAYER)
+        self.btnDataArea.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btnDataArea.setToolTip(
+            "Show the data areas on the preview:\n"
+            "yellow = can be fetched, blue = fetched DEM, green = fetched DSM.\n"
+            "Turned off automatically when an analysis is shown.")
+        self.btnDataArea.toggled.connect(
+            lambda checked: self._set_coverage_suppressed(not checked))
+        dm_row3.addWidget(self.btnDataArea)
         dm_vlay.addLayout(dm_row3)
 
         right_layout.addWidget(grpDisplayMgmt)
@@ -3056,9 +3165,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             timer.start()
 
     def _update_remote_coverage_overlay(self):
-        """Show fetchable foreign DEM tiles in yellow before acquisition.
+        """Show fetchable DEM tiles in yellow before acquisition.
 
-        Japan-specific sources and global Terrarium are deliberately excluded.
+        Overseas sources and Nagano Prefecture (Sabo and Rinmu tiles together).
+        GSI, VIRTUAL SHIZUOKA and global Terrarium are deliberately excluded.
         The source below the current preview is detected with exactly the same
         coverage rule used for the DEM/DSM browser choices.
         """
@@ -3650,6 +3760,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             layer_stack_ids=[lyr.id() for lyr in layer_stack],
             canvas_after=self._preview_debug_canvas_state(),
         )
+        # 並びが前と同じだと layersChanged が来ない（レイヤーを消したときはキャンバスが
+        # 先に外していることがある）ので、凡例はここで必ず作り直す
+        self._update_preview_legend()
         self.preview_canvas.refresh()
         self._preview_debug_log(
             "refresh_preview_canvas.refresh_requested",
@@ -3956,7 +4069,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         FIXED = {
             # 他のレイヤーと重ねて見るため、淡い色合いのままにする（ユーザー判断）
             "stability_fs": [
-                (0.0, QColor(215,  25,  28), "0"),
+                (0.0, QColor(165,   0,  38), "0"),
                 (1.0, QColor(245, 251, 182), "1"),
                 (2.0, QColor(206, 234, 144), "2"),
                 (3.0, QColor(166, 217, 106), "3"),
@@ -4182,6 +4295,15 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         renderer.setClassificationMin(ramp_min)
         renderer.setClassificationMax(ramp_max)
         lyr.setRenderer(renderer)
+        # 全面を塗るレイヤーは乗算で描き、下の Hillshade (DTM) の陰影が透けて見えるように
+        # する（普通の合成では不透明度の残りの分しか陰影が見えない）
+        if base_name in ("stability_fs", "integrated_risk_index"):
+            from qgis.PyQt.QtGui import QPainter
+            try:
+                multiply_mode = QPainter.CompositionMode.CompositionMode_Multiply
+            except AttributeError:
+                multiply_mode = getattr(QPainter, "CompositionMode_Multiply")
+            lyr.setBlendMode(multiply_mode)
         # triggerRepaint は呼び出し元が管理する（レイヤ追加前に呼ぶと無駄な描画になるため）
 
     def _on_key_opacity_changed(self, key, value):
@@ -4328,8 +4450,15 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             return
         proj = QgsProject.instance()
         items, tips = [], []
+        # プレビューに今描いているレイヤーだけを凡例にする（解析データ表示をオフにした
+        # とき・ボタンでレイヤーを外したときに凡例が残らないように）
+        canvas = getattr(self, "preview_canvas", None)
+        shown = {lyr.id() for lyr in canvas.layers()} if canvas is not None else set()
+        loaded = getattr(self, "_loaded_terrain_layers", {})
         for key in ("stability", "integrated"):
-            for lid in self._loaded_terrain_layers.get(key, []):
+            for lid in loaded.get(key, []):
+                if lid not in shown:
+                    continue
                 lyr = proj.mapLayer(lid)
                 if lyr is None:
                     continue
@@ -5706,6 +5835,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._zoom_preview_to_analysis_extent_if_available()
 
     def _clear_dem_selection(self, clear_dsm=False, dem_info="Not set"):
+        # 使い回せる取得元なら、取得した範囲を次に取得し直すまで残す
+        self._keep_fetched_footprint("dem")
+        if clear_dsm:
+            self._keep_fetched_footprint("dsm")
         self._dem_path = ""
         self._dem_actual_path = ""
         self._cs_map_dem_path = ""
@@ -5747,6 +5880,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             # VS LP/Grid・長野砂防DEMはDEM取得に紐づくDSMを連動クリアする。
             # 長野林務部DEMはDSMなしでDSM Browseを無効化しているため状態を戻す。
             self._clear_dem_selection(clear_dsm=_clear_dsm)
+            # DEM を選び直す段階に戻ったので、隠していた取得範囲の網目を戻す
+            self._set_coverage_suppressed(False)
             return
         initial_dir = ""
         dlg = DemBrowserDialog(self.preview_canvas, initial_dir=initial_dir, parent=self)
@@ -7050,6 +7185,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # 解析番号に紐づかない DEM キャッシュを削除
         if gc_cache:
             self._gc_dem_cache()
+            # 整理で消えたファイルの範囲は、使い回せないので網目からも消す
+            self._refresh_kept_footprints()
         if migrated:
             self._set_load_status(
                 f"Reconnected {len(migrated)} earlier export(s) to Named Exports. "
@@ -8259,6 +8396,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         previous_index if previous_index >= 0 else 0)
                 return
 
+        if analysis_number:
+            # 解析（Run・Named Export）を見ているので取得範囲の網目は隠す
+            self._set_coverage_suppressed(True)
+
         # Named Export は自分の設定だけで見せ、解析番号の設定を引き継がない・引き継がせない。
         # 解析番号から Named Export へ移る前に、解析番号の設定を控えておく。
         previous = getattr(self, "_active_analysis_key", None)
@@ -8412,7 +8553,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._cancel_dem_job()
             return
         if self._dsm_path:
-            # クリア
+            # クリア（使い回せる取得元なら、取得した範囲を次に取得し直すまで残す）
+            self._keep_fetched_footprint("dsm")
             self._dsm_path = ""
             self._dsm_loader = None
             self._vs_dsm_codes = []
@@ -8423,6 +8565,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._update_flow_coef_state()
             self._reset_vs_export_state()
             self._update_vs_export_buttons()
+            # DSM を選び直す段階に戻ったので、隠していた取得範囲の網目を戻す
+            self._set_coverage_suppressed(False)
             return
         dlg = DemBrowserDialog(self.preview_canvas, "", self, mode="dsm")
         if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
@@ -10453,6 +10597,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if idx >= 0:
             with QSignalBlocker(self.cmbAnalysisNumber):
                 self.cmbAnalysisNumber.setCurrentIndex(idx)
+        # 解析の結果を見る段階に入ったので取得範囲の網目は隠す（上で選択の
+        # 通知を止めているので _on_analysis_number_changed は通らない）
+        self._set_coverage_suppressed(True)
 
         # 実行後、地形レイヤ表示を新解析の現実へ同期する。
         # 上書き: 全クリア（レイヤー除去＋ボタン・内部状態リセット）＝「消した」を明示。

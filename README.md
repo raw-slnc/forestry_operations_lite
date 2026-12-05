@@ -135,6 +135,11 @@ Use the **Open in WODMI** button to open the exported ZIP directly in the WebODM
 | IGN LiDAR HD MNT / MNS | France (coverage still in progress) | 0.5 m | Géoplateforme WMS-R, EPSG:2154, Licence Ouverte (Etalab 2.0) |
 | LINZ DEM | New Zealand | 1 m | COGs on AWS (nz-elevation), EPSG:2193, CC BY 4.0; requires a GDAL build with LERC support |
 
+### Shizuoka and Nagano
+
+- VS LP/Grid is listed in the DEM browser only when Design Preview overlaps Shizuoka Prefecture. This check uses a modified version of ["National Land Numerical Information (Administrative Area Data)", 2025 edition](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html) (MLIT, CC BY 4.0).
+- The Nagano Sabo and Forestry Dept. DEMs are listed only when Design Preview overlaps their published tiles, and before fetching the tiles are shown with the same yellow mesh as the sources outside Japan. The mesh was made from the entries of every published ZIP on 2026-11-30. It is a tile-level guide; a tile can still be NoData in part.
+
 ### Open data sources outside Japan
 
 - The Netherlands, France and New Zealand sources are listed in the DEM / DSM browser only when the Design Preview overlaps that country.
@@ -144,6 +149,12 @@ Use the **Open in WODMI** button to open the exported ZIP directly in the WebODM
 - Fetched files are kept in `remote_dem/`. When a file fetched earlier from the same source already covers the needed extent, it is used without downloading again. Cached DEM/DSM files are kept while an analysis references them or they are currently loaded. After they are no longer referenced, cache cleanup removes them when the analysis list is next refreshed.
 - The PDOK WCS can be slow, LiDAR HD does not yet cover all of France, and the LINZ copy on AWS may lag the latest LINZ release. These notes are also shown in the DEM browser.
 - LINZ DEM tiles are LERC-compressed. If the GDAL bundled with QGIS cannot read LERC (for example the Flatpak build), the plugin says so and does not fetch.
+
+### Coverage meshes in Design Preview
+
+- Yellow: before fetching, the published tiles of the Nagano and overseas sources. Blue: the fetched DEM. Green: the fetched DSM.
+- The **Data Area** button (below Fullscreen, on the right) shows or hides all meshes. It is on when the plugin opens. When an analysis is shown (after a run, or when a run or Named Export is selected), it turns off by itself. Turn it on again with the button, or by clearing the DEM or DSM in the Terrain Data tab; turning the analysis layers off does not bring the meshes back.
+- After clearing, the blue/green footprint of a source whose fetched files are reused (VS, Nagano, the Netherlands, France, New Zealand) stays until the next fetch, to show the area that can be reused without downloading again. GSI tiles and Terrarium are fetched afresh each time, and local files are not fetched, so their footprints are not kept. When cache cleanup removes the files, the footprint is removed as well.
 
 ### Re-fetching before analysis
 
@@ -417,6 +428,11 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 | IGN LiDAR HD MNT / MNS | フランス（整備中の地域あり） | 0.5 m | Géoplateforme WMS-R、EPSG:2154、Licence Ouverte（Etalab 2.0） |
 | LINZ DEM | ニュージーランド | 1 m | AWS上のCOG（nz-elevation）、EPSG:2193、CC BY 4.0。LERCに対応したGDALが必要 |
 
+### 静岡県・長野県
+
+- VS LP/Grid は、Design Preview が静岡県に掛かっているときだけ DEM ブラウザに表示されます。この判定には、[「国土数値情報（行政区域データ）」2025年版](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html)（国土交通省、CC BY 4.0）を加工して利用しています。
+- 長野県の砂防課・林務部 DEM は、Design Preview が公開タイルに掛かっているときだけ表示され、取得前は日本以外のソースと同じ黄色の網目で公開タイルを示します。網目は 2026-11-30 に公開 ZIP の中身を全件読んで作ったものです。タイル単位の目安で、タイルの一部が NoData の場合があります。
+
 ### 日本以外のオープンデータ
 
 - オランダ・フランス・ニュージーランドのソースは、Design Preview がその国に掛かっているときだけ DEM / DSM ブラウザに表示されます。
@@ -426,6 +442,12 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 - 取得したファイルは `remote_dem/` に残し、同じソースで前に取得したファイルが必要な範囲を覆っていれば、ダウンロードせずにそれを使います。解析から参照されている、または現在読み込み中の DEM/DSM は保持します。参照されなくなったキャッシュは、次に解析一覧を更新したときに削除します。
 - PDOK の WCS は時間がかかることがあり、LiDAR HD はフランス全土をまだ覆っておらず、AWS 上の LINZ データは最新版より遅れることがあります。これらの注意は DEM ブラウザにも表示します。
 - LINZ DEM のタイルは LERC 圧縮です。QGIS に同梱の GDAL が LERC を読めない場合（Flatpak 版など）は、その旨を表示して取得しません。
+
+### Design Preview の網目
+
+- 黄色は取得前の、長野県・日本以外のソースの公開タイルです。青は取得した DEM、緑は取得した DSM の範囲です。
+- 網目の表示は **Data Area** ボタン（Fullscreen の下、右寄せ）で切り替えます。開いたときは ON です。解析を表示すると（解析の完了後、または解析番号・Named Export を選んだとき）自動で OFF になります。ON に戻すのは、このボタンか、Terrain Data タブで DEM か DSM を Clear したときです。解析レイヤーのボタンをオフにしても戻りません。
+- Clear した後も、取得したファイルを使い回すソース（VS・長野県・オランダ・フランス・ニュージーランド）は、青・緑の範囲を次に取得するまで残し、ダウンロードし直さずに使える範囲として示します。国土地理院タイルと Terrarium は毎回取り直し、ローカルファイルは取得ではないので残しません。キャッシュ整理でファイルが消えると、その範囲も消えます。
 
 ### 解析前の再取得
 
