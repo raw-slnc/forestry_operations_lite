@@ -25,6 +25,7 @@ def _gc_dummy(**fields):
     dummy = SimpleNamespace(_ARCHIVE_DIR=widget._ARCHIVE_DIR, **fields)
     dummy._archive_dems_not_yet_copied = MethodType(
         widget._archive_dems_not_yet_copied, dummy)
+    dummy._loaded_data_paths = MethodType(widget._loaded_data_paths, dummy)
     return dummy
 
 
@@ -180,9 +181,9 @@ class RecoveryAndRecordTests(unittest.TestCase):
     def test_remote_dem_cache_follows_analysis_references(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            remote = root / "remote_dem"
+            remote = root / "analysis_dem" / "netherlands"
             run = root / "001"
-            remote.mkdir()
+            remote.mkdir(parents=True)
             run.mkdir()
             dem = remote / "ahn_dtm_20261101_120000.tif"
             dsm = remote / "ahn_dsm_20261101_120000.tif"
@@ -214,8 +215,8 @@ class RecoveryAndRecordTests(unittest.TestCase):
 
     def test_current_remote_dsm_is_not_collected(self):
         with tempfile.TemporaryDirectory() as folder:
-            remote = Path(folder, "remote_dem")
-            remote.mkdir()
+            remote = Path(folder, "analysis_dem", "france")
+            remote.mkdir(parents=True)
             dsm = remote / "ign_lidarhd_mns_20261101_120000.tif"
             dsm.write_bytes(b"test")
             dummy = _gc_dummy(

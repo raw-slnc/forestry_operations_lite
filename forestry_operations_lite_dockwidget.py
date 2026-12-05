@@ -1674,15 +1674,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     @_terrain_loader.setter
     def _terrain_loader(self, loader):
         self._terrain_loader_value = loader
-        if loader is not None:
-            # 取り直した（または別の DEM を読んだ）ので、前に取得した範囲は引き継がない
-            self._kept_dem_loader = None
-        overlay = getattr(self, "_dem_coverage_overlay", None)
-        if overlay is not None:
-            overlay.set_loader(loader if loader is not None
-                               else self._kept_loader("_kept_dem_loader"))
-        self._sync_remote_coverage_exclusions()
-        self._schedule_remote_coverage_update()
+        self._show_dem_dsm_coverage("dem")
 
     @property
     def _dsm_loader(self):
@@ -1691,60 +1683,147 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     @_dsm_loader.setter
     def _dsm_loader(self, loader):
         self._dsm_loader_value = loader
-        if loader is not None:
-            self._kept_dsm_loader = None
-        overlay = getattr(self, "_dsm_coverage_overlay", None)
+        self._show_dem_dsm_coverage("dsm")
+
+    # 取得元の選択（センチネルかファイルのパス）。変わったら、使い回せる範囲を
+    # その取得元に合わせて示し直す。
+    @property
+    def _dem_path(self):
+        return getattr(self, "_dem_path_value", "")
+
+    @_dem_path.setter
+    def _dem_path(self, path):
+        changed = path != getattr(self, "_dem_path_value", "")
+        self._dem_path_value = path
+        if changed:
+            self._refresh_chosen_coverage()
+
+    @property
+    def _dsm_path(self):
+        return getattr(self, "_dsm_path_value", "")
+
+    @_dsm_path.setter
+    def _dsm_path(self, path):
+        changed = path != getattr(self, "_dsm_path_value", "")
+        self._dsm_path_value = path
+        if changed:
+            self._refresh_chosen_coverage()
+
+    def _refresh_chosen_coverage(self):
+        if getattr(self, "_dem_coverage_overlay", None) is None:
+            return
+        self._read_fetched_coverage()
+        self._show_dem_dsm_coverage("dem", reread=False)
+        self._show_dem_dsm_coverage("dsm", reread=False)
+
+    # DEM・DSM を選んでいる間は、その範囲を青（DEM）・緑（DSM）で示す。選んで
+    # いないとき（起動直後・Clear の後）は、取得したファイルを次の取得で使い回す
+    # 取得元の、今のプロジェクトの出力先に残っている範囲を示す（使い回せる範囲）。
+    # 範囲はファイルから作るので、再起動・プロジェクトの切り替え・キャッシュの
+    # 整理の後もファイルの有無と合う（fetched_coverage）。
+
+    def _fetched_coverage_groups(self, which):
+        """取得元ごとの使い回せる範囲 [[(geometry, CRS)], ...]。"""
+        return getattr(self, "_fetched_groups", {}).get(which, [])
+
+    def _fetched_coverage_pieces(self, which):
+        return [piece for group in self._fetched_coverage_groups(which) for piece in group]
+
+    def _refresh_fetched_coverage(self):
+        """出力先のファイルから、使い回せる範囲を作り直して網目に出す。
+
+        起動・プロジェクトの切り替え・キャッシュの整理・取得の後に呼ぶ。
+        """
+        self._read_fetched_coverage()
+        self._show_dem_dsm_coverage("dem", reread=False)
+        self._show_dem_dsm_coverage("dsm", reread=False)
+
+    def _on_application_state_changed(self, state):
+        """QGIS に戻ったとき（アプリが前面になったとき）、手で消したファイルに合わせる。
+
+        - 解析（番号のフォルダ・Named Export）が増えた・減ったときは、一覧を
+          作り直して整理する（選んでいる解析はそのまま）。
+        - 使い回せる範囲を出力先のファイルから読み直す。
+        取得・解析・書き出しの途中は、作りかけのファイルを消さないよう何もしない。
+        """
+        if state != Qt.ApplicationState.ApplicationActive:
+            return
+        if getattr(self, "_dem_coverage_overlay", None) is None:
+            return
+        if (self._analysis_worker is not None or self._dem_worker is not None
+                or self._side_jobs):
+            return
+        try:
+            on_disk = (list(reversed(self._scan_analysis_numbers())),
+                       [self._archive_key(name) for name in self._scan_archives()])
+        except Exception:  # nosec B110  読めないときは一覧に触らない
+            on_disk = None
+        if on_disk is not None and on_disk != self._analysis_combo_entries():
+            self._refresh_analysis_combo(select_latest=False)
+            return  # 範囲の読み直しも済んでいる
+        self._refresh_fetched_coverage()
+
+    def _analysis_combo_entries(self):
+        """解析番号コンボにいま並んでいる（番号, Named Export のキー）。"""
+        numbers, archives = [], []
+        in_archives = False
+        for i in range(1, self.cmbAnalysisNumber.count()):
+            data = self.cmbAnalysisNumber.itemData(i)
+            if data is None:
+                in_archives = True
+                continue
+            (archives if in_archives else numbers).append(data)
+        return numbers, archives
+
+    def _read_fetched_coverage(self):
+        """使い回せる範囲を読む。選んでいる取得元があれば、その取得元だけ。"""
+        from .fetched_coverage import coverage_sources, fetched_groups
+        try:
+            out_dir = self._terrain_output_dir()
+        except Exception:  # nosec B110  出力先が作れないときは範囲を出さない
+            out_dir = ""
+        dem_source = getattr(self, "_dem_path", "") or ""
+        dsm_source = getattr(self, "_dsm_path", "") or ""
+        groups = {}
+        for which in ("dem", "dsm"):
+            sources = coverage_sources(which, dem_source, dsm_source)
+            groups[which] = (fetched_groups(out_dir, which, sources)
+                             if sources is None or sources else [])
+        self._fetched_groups = groups
+
+    def _show_dem_dsm_coverage(self, which, reread=True):
+        # DEM・DSM を読み込んでいない側は、今の選択（取得中の取得元・Clear）と
+        # その間に取得したファイルに合わせて読み直す（ファイルの範囲は覚えて
+        # いるので、読み直しは軽い）
+        if reread and getattr(self, "_dem_coverage_overlay", None) is not None:
+            current = (getattr(self, "_terrain_loader_value", None) if which == "dem"
+                       else getattr(self, "_dsm_loader_value", None))
+            if current is None:
+                self._read_fetched_coverage()
+        if which == "dem":
+            loader = getattr(self, "_terrain_loader_value", None)
+            overlay = getattr(self, "_dem_coverage_overlay", None)
+        else:
+            loader = getattr(self, "_dsm_loader_value", None)
+            overlay = getattr(self, "_dsm_coverage_overlay", None)
         if overlay is not None:
-            overlay.set_loader(loader if loader is not None
-                               else self._kept_loader("_kept_dsm_loader"))
+            if loader is not None:
+                overlay.set_loader(loader)
+            else:
+                overlay.set_groups(self._fetched_coverage_groups(which))
         self._sync_remote_coverage_exclusions()
         self._schedule_remote_coverage_update()
 
-    # Clear しても、取得したファイルを次の取得で使い回す取得元は、その範囲を
-    # 青（DEM）・緑（DSM）のまま残し、使い回せる範囲として示す（次に取得し直すまで）。
-    # 国土地理院タイル・Terrarium は毎回取り直すので残さない。ローカルファイルは
-    # 取得ではないので残さない。
-    _REUSABLE_DEM_SENTINELS = (
-        "__VS_LP_GRID__", "__NAGANO_SABO_DEM__", "__NAGANO_RINMU_DEM__",
-        "__AHN_DTM__", "__IGN_LIDARHD_MNT__", "__LINZ_DEM_1M__",
-    )
-    _REUSABLE_DSM_SENTINELS = (
-        "__VS_LP_GROUND__", "__NAGANO_SABO_DSM__", "__AHN_DSM__", "__IGN_LIDARHD_MNS__",
-    )
-
-    def _kept_loader(self, name):
-        """Clear 後も残している取得範囲の DEMLoader。ファイルが消えていれば None。"""
-        loader = getattr(self, name, None)
-        path = getattr(loader, "path", "") if loader is not None else ""
-        return loader if path and os.path.isfile(path) else None
-
-    def _keep_fetched_footprint(self, which):
-        """Clear の直前に、使い回せる取得元なら今の DEM/DSM の範囲を控える。"""
-        if which == "dem":
-            sentinels, path = self._REUSABLE_DEM_SENTINELS, getattr(self, "_dem_path", "")
-            loader, name = getattr(self, "_terrain_loader_value", None), "_kept_dem_loader"
-        else:
-            sentinels, path = self._REUSABLE_DSM_SENTINELS, getattr(self, "_dsm_path", "")
-            loader, name = getattr(self, "_dsm_loader_value", None), "_kept_dsm_loader"
-        if path in sentinels and loader is not None:
-            setattr(self, name, loader)
-
-    def _refresh_kept_footprints(self):
-        """キャッシュ整理でファイルが消えたら、残していた範囲も消す。"""
-        changed = False
-        for name, overlay_name, current in (
-                ("_kept_dem_loader", "_dem_coverage_overlay", "_terrain_loader_value"),
-                ("_kept_dsm_loader", "_dsm_coverage_overlay", "_dsm_loader_value")):
-            if getattr(self, name, None) is None or self._kept_loader(name) is not None:
-                continue
-            setattr(self, name, None)
-            changed = True
-            overlay = getattr(self, overlay_name, None)
-            if overlay is not None and getattr(self, current, None) is None:
-                overlay.set_loader(None)
-        if changed:
-            self._sync_remote_coverage_exclusions()
-            self._schedule_remote_coverage_update()
+    def _open_output_folder(self):
+        """今のプロジェクトの出力先（forestry_operations_lite フォルダ）を開く。"""
+        if not QgsProject.instance().homePath():
+            return
+        try:
+            folder = self._terrain_output_dir()
+        except OSError as e:
+            QtWidgets.QMessageBox.warning(self, "Open folder", f"Could not open the folder:\n{e}")
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
     def _set_coverage_suppressed(self, suppressed):
         """取得範囲の網目（黄・青・緑）をまとめて隠す／戻す。
@@ -1766,13 +1845,12 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     def _sync_remote_coverage_exclusions(self):
         overlay = getattr(self, "_remote_coverage_overlay", None)
         if overlay is not None:
-            # 黄色の網目は、取得済みの範囲（Clear 後も使い回せる範囲を含む）では出さない
-            overlay.set_exclusion_loaders((
-                getattr(self, "_terrain_loader_value", None),
-                getattr(self, "_dsm_loader_value", None),
-                self._kept_loader("_kept_dem_loader"),
-                self._kept_loader("_kept_dsm_loader"),
-            ))
+            # 黄色の網目は、取得済みの範囲（選んでいる DEM・DSM と、使い回せる範囲）
+            # では出さない
+            overlay.set_exclusion_loaders(
+                (getattr(self, "_terrain_loader_value", None),
+                 getattr(self, "_dsm_loader_value", None)),
+                self._fetched_coverage_pieces("dem") + self._fetched_coverage_pieces("dsm"))
 
     def __init__(self, iface, parent=None):
         super().__init__(parent)
@@ -2044,7 +2122,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._crosshair = CrosshairOverlay(self.preview_canvas)
         self._crosshair.raise_()
 
-        # 海外公開DEMと長野県DEMの取得可能範囲。取得前は黄色の粗い網目で示す。読み込み後は
+        # 海外公開DEMと長野県DEMの取得可能範囲。取得前は黄色で示す（海外は粗い網目、長野は種類ごとに一方向の斜線）。読み込み後は
         # その部分を除き、下の青DEM・緑DSMの実取得範囲を優先する。
         from .raster_coverage_overlay import (
             COVERAGE_HALO_COLOR,
@@ -2613,6 +2691,14 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self.btnDataArea.toggled.connect(
             lambda checked: self._set_coverage_suppressed(not checked))
         dm_row3.addWidget(self.btnDataArea)
+        # 今のプロジェクトの出力先（解析・取得したデータのフォルダ）を開く。
+        # 使い回せる範囲（青・緑）のファイルもここにある。プロジェクトを保存して
+        # いないときは押せない（_update_out_dir_label が切り替える）。
+        self.btnOpenFolder = QtWidgets.QPushButton("Open folder")
+        self.btnOpenFolder.setStyleSheet(self._BTN_STYLE_NORMAL)
+        self.btnOpenFolder.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btnOpenFolder.clicked.connect(self._open_output_folder)
+        dm_row3.addWidget(self.btnOpenFolder)
         dm_vlay.addLayout(dm_row3)
 
         right_layout.addWidget(grpDisplayMgmt)
@@ -3177,15 +3263,20 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if overlay is None or canvas is None or canvas.extent().isEmpty():
             return
 
-        from .remote_coverage import active_shape
+        from .remote_coverage import available_shapes
 
-        found = active_shape(canvas)
+        # 取得元ごとに別々に描く（どの枠線も消えない）。長野は砂防課と林務部の
+        # 2種類が重なるので、網目でなく一方向ずつの斜線にする（砂防課は右上がり、
+        # 林務部は右下がり）。1種類の所は斜線、2種類が重なる所だけ網目になる。
+        found = available_shapes(canvas)
 
-        if found is None:
+        if not found:
             overlay.reset()
             return
-        _key, (geometry, crs) = found
-        overlay.set_geometry(geometry, crs)
+        nagano_directions = {"nagano_sabo": (1,), "nagano_rinmu": (-1,)}
+        overlay.set_groups(
+            [[(geometry, crs)] for _key, (geometry, crs) in found],
+            [nagano_directions.get(key) for key, _shape in found])
         self._sync_remote_coverage_exclusions()
 
     def _setup_canvas_sync(self):
@@ -3432,6 +3523,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         proj.projectSaved.connect(self._save_layer_settings_to_project)
         # プロジェクトクリア時に地形グループ参照をリセット（解析中なら中止）
         proj.cleared.connect(self._on_project_cleared)
+        # 他のアプリ（ファイルマネージャー等）から QGIS に戻ったとき、使い回せる
+        # 範囲を出力先のファイルから読み直す（手で消したファイルを表示から外す）
+        QtWidgets.QApplication.instance().applicationStateChanged.connect(
+            self._on_application_state_changed)
         if include_main_canvas and self.iface is not None:
             self.iface.mapCanvas().extentsChanged.connect(self._on_main_canvas_changed)
         self._project_signals_connected = True
@@ -5835,10 +5930,6 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._zoom_preview_to_analysis_extent_if_available()
 
     def _clear_dem_selection(self, clear_dsm=False, dem_info="Not set"):
-        # 使い回せる取得元なら、取得した範囲を次に取得し直すまで残す
-        self._keep_fetched_footprint("dem")
-        if clear_dsm:
-            self._keep_fetched_footprint("dsm")
         self._dem_path = ""
         self._dem_actual_path = ""
         self._cs_map_dem_path = ""
@@ -6046,7 +6137,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             ext = QgsCoordinateTransform(canvas_crs, src_crs, QgsProject.instance()) \
                 .transformBoundingBox(self.preview_canvas.extent())
             bbox = (ext.xMinimum(), ext.yMinimum(), ext.xMaximum(), ext.yMaximum())
-        out_dir = os.path.join(self._terrain_output_dir(), "remote_dem")
+        from .cache_layout import remote_dir
+        out_dir = remote_dir(self._terrain_output_dir(), spec["prefix"])
         label.setText(f"Fetching {spec['label']}...")
 
         def _job(ctx):
@@ -6170,7 +6262,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # 取得・GeoTIFF 化・UTM への投影はワーカーで行い、終わったら
         # _finish_gsi_dem（メインスレッド）で画面へ反映して on_done を呼ぶ。
         from .dem_worker import fetch_tile_dem
-        out_dir = os.path.join(self._terrain_output_dir(), "dem")
+        from .cache_layout import GSI, TERRARIUM, analysis_dem_dir
+        out_dir = analysis_dem_dir(self._terrain_output_dir(),
+                                   TERRARIUM if _is_terrarium else GSI)
         _ext84 = (ext84.xMinimum(), ext84.yMinimum(), ext84.xMaximum(), ext84.yMaximum())
         _reproject = self._reproject_to_utm
 
@@ -6265,14 +6359,19 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
 
         self.lblDemInfo.setText(f"Resolving {len(codes)} tile(s)...")
         from .dem_worker import fetch_vs_grid
-        out_dir = os.path.join(self._terrain_output_dir(), "vs_lp_grid")
+        from .cache_layout import VS, VS_DEM_TILES, analysis_dem_dir, tiles_dir
+        out_dir = tiles_dir(self._terrain_output_dir(), VS_DEM_TILES)
+        merged_dir = analysis_dem_dir(self._terrain_output_dir(), VS)
 
         # 年度ごとのタイルの方式で範囲と重なるかを確かめるため、表示範囲も渡す（Ortho の書き出しでも使う）
         bbox = (ext6.xMinimum(), ext6.yMinimum(), ext6.xMaximum(), ext6.yMaximum())
         self._vs_fetch_bbox = bbox
 
+        protect = self._loaded_data_paths()
+
         def _job(ctx):
-            return fetch_vs_grid(ctx, codes, out_dir, bbox=bbox)
+            return fetch_vs_grid(ctx, codes, out_dir, bbox=bbox, merged_dir=merged_dir,
+                                 protect=protect)
 
         def _finish(result, cancelled, error):
             ok = self._finish_vs_lp_grid(result, cancelled, error, update_cs_map_source)
@@ -6608,10 +6707,15 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 return
 
         from .dem_worker import fetch_nagano_tiles
-        out_dir = os.path.join(self._terrain_output_dir(), "nagano_sabo_dem")
+        from .cache_layout import NAGANO, NAGANO_SABO_TILES, analysis_dem_dir, tiles_dir
+        out_dir = tiles_dir(self._terrain_output_dir(), NAGANO_SABO_TILES)
+        merged_dir = analysis_dem_dir(self._terrain_output_dir(), NAGANO)
+
+        protect = self._loaded_data_paths()
 
         def _job(ctx):
-            return fetch_nagano_tiles(ctx, codes, out_dir, download_tile_tif, "nagano_sabo")
+            return fetch_nagano_tiles(ctx, codes, out_dir, download_tile_tif, "nagano_sabo",
+                                      merged_dir=merged_dir, protect=protect)
 
         def _finish(result, cancelled, error):
             ok = self._finish_nagano_dem(result, cancelled, error, update_cs_map_source)
@@ -6672,11 +6776,15 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     def _run_nagano_dchm_job(self, codes, dem_tif_path, on_done, mirror_label):
         """DCHM の取得・DSM 計算のワーカーを始める（Retry のときはここから再実行）。"""
         from .dem_worker import fetch_nagano_dchm_dsm
-        dchm_out_dir = os.path.join(self._terrain_output_dir(), "nagano_dchm")
-        dsm_out_dir = os.path.join(self._terrain_output_dir(), "nagano_dsm")
+        from .cache_layout import NAGANO, NAGANO_DCHM_TILES, analysis_dem_dir, tiles_dir
+        dchm_out_dir = tiles_dir(self._terrain_output_dir(), NAGANO_DCHM_TILES)
+        dsm_out_dir = analysis_dem_dir(self._terrain_output_dir(), NAGANO)
+
+        protect = self._loaded_data_paths() | {dem_tif_path}
 
         def _job(ctx):
-            return fetch_nagano_dchm_dsm(ctx, codes, dchm_out_dir, dsm_out_dir, dem_tif_path)
+            return fetch_nagano_dchm_dsm(ctx, codes, dchm_out_dir, dsm_out_dir, dem_tif_path,
+                                         protect=protect)
 
         def _finish(result, cancelled, error):
             if cancelled:
@@ -6810,10 +6918,15 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 return
 
         from .dem_worker import fetch_nagano_tiles
-        out_dir = os.path.join(self._terrain_output_dir(), "nagano_rinmu_dem")
+        from .cache_layout import NAGANO, NAGANO_RINMU_TILES, analysis_dem_dir, tiles_dir
+        out_dir = tiles_dir(self._terrain_output_dir(), NAGANO_RINMU_TILES)
+        merged_dir = analysis_dem_dir(self._terrain_output_dir(), NAGANO)
+
+        protect = self._loaded_data_paths()
 
         def _job(ctx):
-            return fetch_nagano_tiles(ctx, codes, out_dir, download_tile_tif, "nagano_rinmu")
+            return fetch_nagano_tiles(ctx, codes, out_dir, download_tile_tif, "nagano_rinmu",
+                                      merged_dir=merged_dir, protect=protect)
 
         def _finish(result, cancelled, error):
             ok = self._finish_nagano_dem(result, cancelled, error, update_cs_map_source)
@@ -7005,11 +7118,19 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             pass
 
     def _update_out_dir_label(self):
-        """出力セクションのパス表示ラベルを更新する。"""
+        """出力セクションのパス表示ラベルと Open folder ボタンを更新する。"""
         self._remove_preview_debug_logs()
+        home = QgsProject.instance().homePath()
+        # 出力先はプロジェクトのフォルダで決まるので、保存前は開くフォルダが無い
+        button = getattr(self, "btnOpenFolder", None)
+        if button is not None:
+            button.setEnabled(bool(home))
+            button.setToolTip(
+                "Open the plugin folder of this project\n"
+                "(analyses and fetched DEM/DSM data)." if home
+                else "Save the project first.")
         if not hasattr(self, "lblOutDir"):
             return
-        home = QgsProject.instance().homePath()
         if home:
             out = os.path.join(home, "forestry_operations_lite")
             self.lblOutDir.setPath("Output: ", out)
@@ -7185,8 +7306,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # 解析番号に紐づかない DEM キャッシュを削除
         if gc_cache:
             self._gc_dem_cache()
-            # 整理で消えたファイルの範囲は、使い回せないので網目からも消す
-            self._refresh_kept_footprints()
+        # 使い回せる範囲を、今の出力先（プロジェクトの切り替え・整理の後）に合わせる
+        self._refresh_fetched_coverage()
         if migrated:
             self._set_load_status(
                 f"Reconnected {len(migrated)} earlier export(s) to Named Exports. "
@@ -7223,13 +7344,31 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         return paths
 
     def _gc_dem_cache(self):
-        """解析番号に紐づかない DEM キャッシュファイルを削除する。
-        dem/、vs_lp_grid/、remote_dem/ 内のファイルのうち、いずれかの解析
-        フォルダの params.json に DEM/DSM として記録されていないものを削除する。
-        現在ロード中の DEM/DSM は保持する。
+        """取得データを決まりどおりに整理する（cache_layout.collect_garbage）。
+
+        残すのは、いずれかの解析の params.json に DEM/DSM として記録されている
+        もの、Named Export がまだ写していない DEM、今読み込んでいる DEM/DSM。
+        - analysis_dem/ … それ以外のファイルを削除する。
+        - tiles/ … ここでは扱わない（取得のたびに cache_layout.record_fetch が
+          前回の取得分より古いタイルを削除する）。
+        前の版のフォルダに残っているものは、先に新しい置き場所へ移す。
         """
         import json as _json
+        from .cache_layout import collect_garbage, migrate_legacy_layout
         out_dir = self._terrain_output_dir()
+        moved = migrate_legacy_layout(out_dir)
+        # 読み込み中の DEM/DSM が移ったときは、新しい場所を指すようにする
+        for name in ("_dem_actual_path", "_cs_map_dem_path"):
+            cur = getattr(self, name, None)
+            if cur and os.path.normpath(cur) in moved:
+                setattr(self, name, moved[os.path.normpath(cur)])
+        for loader in (getattr(self, "_terrain_loader", None), getattr(self, "_dsm_loader", None)):
+            cur = getattr(loader, "path", None) if loader is not None else None
+            if cur and os.path.normpath(cur) in moved:
+                try:
+                    loader.path = moved[os.path.normpath(cur)]
+                except AttributeError:
+                    pass
 
         # 参照されている dem_path を収集
         referenced = set()
@@ -7254,29 +7393,22 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         referenced.update(self._archive_dems_not_yet_copied(out_dir))
 
         # 現在ロード中のファイルも保持
-        cur = getattr(self, "_dem_actual_path", None)
-        if cur:
-            referenced.add(os.path.normpath(cur))
-        cur = getattr(self, "_cs_map_dem_path", None)
-        if cur:
-            referenced.add(os.path.normpath(cur))
-        dsm_loader = getattr(self, "_dsm_loader", None)
-        cur = getattr(dsm_loader, "path", None) if dsm_loader is not None else None
-        if cur:
-            referenced.add(os.path.normpath(cur))
+        referenced.update(self._loaded_data_paths())
 
-        # 管理対象の DEM/DSM キャッシュから未参照ファイルを削除
-        for sub in ("dem", "vs_lp_grid", "remote_dem"):
-            sub_dir = os.path.join(out_dir, sub)
-            if not os.path.isdir(sub_dir):
-                continue
-            for fname in os.listdir(sub_dir):
-                fpath = os.path.normpath(os.path.join(sub_dir, fname))
-                if os.path.isfile(fpath) and fpath not in referenced:
-                    try:
-                        os.remove(fpath)
-                    except Exception:  # nosec B110
-                        pass
+        collect_garbage(out_dir, referenced)
+
+    def _loaded_data_paths(self):
+        """いま読み込んでいる DEM・DSM のパス（削除しない）。"""
+        paths = set()
+        for cur in (getattr(self, "_dem_actual_path", None),
+                    getattr(self, "_cs_map_dem_path", None)):
+            if cur:
+                paths.add(os.path.normpath(cur))
+        for loader in (getattr(self, "_terrain_loader", None), getattr(self, "_dsm_loader", None)):
+            cur = getattr(loader, "path", None) if loader is not None else None
+            if cur:
+                paths.add(os.path.normpath(cur))
+        return paths
 
     _GROUP_PROP = "fop_managed"  # プラグイン管理グループ識別用プロパティ
 
@@ -8553,8 +8685,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._cancel_dem_job()
             return
         if self._dsm_path:
-            # クリア（使い回せる取得元なら、取得した範囲を次に取得し直すまで残す）
-            self._keep_fetched_footprint("dsm")
+            # クリア（使い回せる取得元の範囲は、出力先のファイルから示す）
             self._dsm_path = ""
             self._dsm_loader = None
             self._vs_dsm_codes = []
@@ -11107,6 +11238,11 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             pass
         try:
             QgsProject.instance().cleared.disconnect(self._on_project_cleared)
+        except Exception:  # nosec B110
+            pass
+        try:
+            QtWidgets.QApplication.instance().applicationStateChanged.disconnect(
+                self._on_application_state_changed)
         except Exception:  # nosec B110
             pass
         if self.iface is not None:

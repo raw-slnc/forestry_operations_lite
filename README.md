@@ -138,7 +138,7 @@ Use the **Open in WODMI** button to open the exported ZIP directly in the WebODM
 ### Shizuoka and Nagano
 
 - VS LP/Grid is listed in the DEM browser only when Design Preview overlaps Shizuoka Prefecture. This check uses a modified version of ["National Land Numerical Information (Administrative Area Data)", 2025 edition](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html) (MLIT, CC BY 4.0).
-- The Nagano Sabo and Forestry Dept. DEMs are listed only when Design Preview overlaps their published tiles, and before fetching the tiles are shown with the same yellow mesh as the sources outside Japan. The mesh was made from the entries of every published ZIP on 2026-11-30. It is a tile-level guide; a tile can still be NoData in part.
+- The Nagano Sabo and Forestry Dept. DEMs are listed only when Design Preview overlaps their published tiles, and before fetching their published tiles are shown in yellow. Because the two kinds overlap, each is drawn as single diagonal lines (Sabo rising to the right, Forestry Dept. falling to the right); where both are published the lines cross. The coverage was made from the entries of every published ZIP on 2026-11-30. It is a tile-level guide; a tile can still be NoData in part.
 
 ### Open data sources outside Japan
 
@@ -146,7 +146,7 @@ Use the **Open in WODMI** button to open the exported ZIP directly in the WebODM
 - Before fetching, a yellow mesh in Design Preview shows the published coverage of the Netherlands, France or New Zealand source. It is a tile-level guide; individual cells can still be NoData. After fetching, the actual DEM footprint is shown in blue and the DSM footprint in green, replacing yellow inside the fetched area.
 - The DEM is fetched for the current Design Preview extent. For the Netherlands and France, the matching DSM (same survey) is then fetched automatically for the DEM extent. The DSM row can still be cancelled, cleared and fetched again on its own, and a DSM chosen later is also fetched for the DEM extent, so moving the map does not shift it.
 - Clearing the DEM also clears the matching DSM.
-- Fetched files are kept in `remote_dem/`. When a file fetched earlier from the same source already covers the needed extent, it is used without downloading again. Cached DEM/DSM files are kept while an analysis references them or they are currently loaded. After they are no longer referenced, cache cleanup removes them when the analysis list is next refreshed.
+- Fetched files are kept in `analysis_dem/netherlands/`, `france/` and `new_zealand/`. When a file fetched earlier from the same source already covers the needed extent, it is used without downloading again. Fetched data is deleted automatically; see Output Folder Structure.
 - The PDOK WCS can be slow, LiDAR HD does not yet cover all of France, and the LINZ copy on AWS may lag the latest LINZ release. These notes are also shown in the DEM browser.
 - LINZ DEM tiles are LERC-compressed. If the GDAL bundled with QGIS cannot read LERC (for example the Flatpak build), the plugin says so and does not fetch.
 
@@ -154,7 +154,7 @@ Use the **Open in WODMI** button to open the exported ZIP directly in the WebODM
 
 - Yellow: before fetching, the published tiles of the Nagano and overseas sources. Blue: the fetched DEM. Green: the fetched DSM.
 - The **Data Area** button (below Fullscreen, on the right) shows or hides all meshes. It is on when the plugin opens. When an analysis is shown (after a run, or when a run or Named Export is selected), it turns off by itself. Turn it on again with the button, or by clearing the DEM or DSM in the Terrain Data tab; turning the analysis layers off does not bring the meshes back.
-- After clearing, the blue/green footprint of a source whose fetched files are reused (VS, Nagano, the Netherlands, France, New Zealand) stays until the next fetch, to show the area that can be reused without downloading again. GSI tiles and Terrarium are fetched afresh each time, and local files are not fetched, so their footprints are not kept. When cache cleanup removes the files, the footprint is removed as well.
+- While no DEM or DSM is selected (when the plugin opens, or after Clear), blue/green show the area that can be reused without downloading again: the files of the sources whose fetched data is reused (VS, Nagano, the Netherlands, France, New Zealand) that remain in the current project's output folder. Once a source is chosen, only that source's area is shown (with its paired DSM on the DSM side); GSI, Terrarium and local files have none, so nothing from other sources is shown for them. The area is read from the files, so it also appears after restarting QGIS or reloading the plugin, follows the project that is open, and is deleted along with the files when they are deleted. VS and Nagano reuse each tile, so the area is the tiles kept. The Netherlands, France and New Zealand reuse an earlier file only when it covers the whole Design Preview extent; if the extent goes beyond it, the whole extent is fetched again. Fetched data is deleted automatically; see Output Folder Structure. GSI tiles and Terrarium are fetched afresh each time, and local files are not fetched, so they are not shown.
 
 ### Re-fetching before analysis
 
@@ -215,26 +215,24 @@ If the QGIS project has not been saved, `~/.qgis/forestry_operations_lite/` is u
 ```
 forestry_operations_lite/
 │
-├── dem/                          # GSI / Terrarium tiles (GeoTIFF)
-│   ├── gsi_dem5a_YYYYMMDD_HHMMSS.tif
-│   └── gsi_dem5a_YYYYMMDD_HHMMSS_utm53.tif   ← reprojected to UTM
+├── analysis_dem/                 # DEM / DSM used by analyses (one merged file per fetch)
+│   │                             #   deleted when the analysis data is deleted
+│   ├── gsi/                      # GSI (gsi_dem5a_YYYYMMDD_HHMMSS_utm53.tif ← reprojected to UTM)
+│   ├── terrarium/                # Terrarium
+│   ├── vs/                       # VS LP/Grid (vs_grid_YYYYMMDD_HHMMSS.tif) — Shizuoka only
+│   ├── nagano/                   # Nagano DEM (nagano_sabo_/nagano_rinmu_…) and DSM (nagano_dsm_…)
+│   ├── netherlands/              # AHN4 (ahn_dtm_… / ahn_dsm_…)
+│   ├── france/                   # IGN LiDAR HD (ign_lidarhd_mnt_… / ign_lidarhd_mns_…)
+│   └── new_zealand/              # LINZ (linz_dem_…)
 │
-├── nagano_sabo_dem/              # Nagano Sabo Division DEM tiles — Nagano only (GeoTIFF)
-├── nagano_dchm/                  # Nagano DCHM (canopy height) tiles — Nagano only
-├── nagano_dsm/                   # DSM generated from DEM + DCHM — Nagano only
-│   └── nagano_dsm_YYYYMMDD_HHMMSS.tif
-├── nagano_rinmu_dem/             # Nagano Forestry Dept. DEM tiles — Nagano only (GeoTIFF)
+├── tiles/                        # Tiles reused by the next fetch
+│   │                             #   each fetch deletes tiles older than the previous fetch
+│   ├── vs_dem/grid_YYYY/         # VS LP/Grid tiles by survey year — Shizuoka only
+│   ├── nagano_sabo_dem/          # Nagano Sabo Division DEM tiles
+│   ├── nagano_rinmu_dem/         # Nagano Forestry Dept. DEM tiles
+│   └── nagano_dchm/              # Nagano DCHM (canopy height) tiles
 │
-├── remote_dem/                   # Netherlands / France / New Zealand DEM and DSM (GeoTIFF)
-│   ├── ahn_dtm_YYYYMMDD_HHMMSS.tif
-│   ├── ign_lidarhd_mns_YYYYMMDD_HHMMSS.tif
-│   └── linz_dem_YYYYMMDD_HHMMSS.tif
-│
-├── vs_lp_grid/                   # VS LP/Grid DEM tiles — Shizuoka only (GeoTIFF)
-│   ├── {tile_code}.tif
-│   └── vs_grid_YYYYMMDD_HHMMSS.tif           ← merged (multi-tile)
-│
-├── vs_lp_ground/                 # VS LP/Ground DSM tiles — Shizuoka only
+├── vs_lp_ground/                 # VS LP/Ground DSM tiles — Shizuoka only (stays here: exported ZIPs point to the LAS)
 │   ├── {tile_code}.las                        ← raw LAS point cloud
 │   ├── {tile_code}_dsm.tif                   ← converted DSM
 │   └── vs_dsm_YYYYMMDD_HHMMSS.tif            ← merged (multi-tile)
@@ -392,7 +390,7 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 
 **ボタン：**
 - **Export** は条件が揃うと押せるようになり、書き出したZIPが有効な間はグレーになる
-- **Open in WODMI** はZIPを書き出すと押せるようになり、DTM・DSM が変わる（選び直し・Clear・取り直し）か、ZIPが消えるまで押せるまま
+- **Open in WODMI** はZIPを書き出すと押せるようになり、DTM・DSM が変わる（選び直し・Clear・取り直し）か、ZIPが削除されるまで押せるまま
 - **Cancel** で書き出しを中止
 
 **ZIPに含まれるデータ：**
@@ -431,7 +429,7 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 ### 静岡県・長野県
 
 - VS LP/Grid は、Design Preview が静岡県に掛かっているときだけ DEM ブラウザに表示されます。この判定には、[「国土数値情報（行政区域データ）」2025年版](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html)（国土交通省、CC BY 4.0）を加工して利用しています。
-- 長野県の砂防課・林務部 DEM は、Design Preview が公開タイルに掛かっているときだけ表示され、取得前は日本以外のソースと同じ黄色の網目で公開タイルを示します。網目は 2026-11-30 に公開 ZIP の中身を全件読んで作ったものです。タイル単位の目安で、タイルの一部が NoData の場合があります。
+- 長野県の砂防課・林務部 DEM は、Design Preview が公開タイルに掛かっているときだけ表示され、取得前は公開タイルを黄色で示します。2種類が重なるので、それぞれ一方向の斜線で描きます（砂防課は右上がり、林務部は右下がり）。両方が公開されている所は斜線が交わります。この範囲は 2026-11-30 に公開 ZIP の中身を全件読んで作ったものです。タイル単位の目安で、タイルの一部が NoData の場合があります。
 
 ### 日本以外のオープンデータ
 
@@ -439,7 +437,7 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 - 取得前は、オランダ・フランス・ニュージーランドの公開範囲を Design Preview に黄色の網目で表示します。これはタイル単位の目安で、タイル内に NoData が残る場合があります。取得後は、実際に取得した DEM 範囲を青、DSM 範囲を緑で表示し、取得済み部分の黄色と切り替わります。
 - DEM は現在の Design Preview の範囲で取得します。オランダ・フランスでは、続けて同じ測量の DSM を DEM の範囲で自動取得します。DSM 行は単独で中止・Clear・再取得でき、あとから選んだ DSM も DEM の範囲で取得するため、地図を動かしてもずれません。
 - DEM を Clear すると、組の DSM もクリアします。
-- 取得したファイルは `remote_dem/` に残し、同じソースで前に取得したファイルが必要な範囲を覆っていれば、ダウンロードせずにそれを使います。解析から参照されている、または現在読み込み中の DEM/DSM は保持します。参照されなくなったキャッシュは、次に解析一覧を更新したときに削除します。
+- 取得したファイルは `analysis_dem/` の `netherlands/`・`france/`・`new_zealand/` に残し、同じソースで前に取得したファイルが必要な範囲を覆っていれば、ダウンロードせずにそれを使います。取得データは自動で削除されます（出力フォルダ構造を参照）。
 - PDOK の WCS は時間がかかることがあり、LiDAR HD はフランス全土をまだ覆っておらず、AWS 上の LINZ データは最新版より遅れることがあります。これらの注意は DEM ブラウザにも表示します。
 - LINZ DEM のタイルは LERC 圧縮です。QGIS に同梱の GDAL が LERC を読めない場合（Flatpak 版など）は、その旨を表示して取得しません。
 
@@ -447,7 +445,7 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 
 - 黄色は取得前の、長野県・日本以外のソースの公開タイルです。青は取得した DEM、緑は取得した DSM の範囲です。
 - 網目の表示は **Data Area** ボタン（Fullscreen の下、右寄せ）で切り替えます。開いたときは ON です。解析を表示すると（解析の完了後、または解析番号・Named Export を選んだとき）自動で OFF になります。ON に戻すのは、このボタンか、Terrain Data タブで DEM か DSM を Clear したときです。解析レイヤーのボタンをオフにしても戻りません。
-- Clear した後も、取得したファイルを使い回すソース（VS・長野県・オランダ・フランス・ニュージーランド）は、青・緑の範囲を次に取得するまで残し、ダウンロードし直さずに使える範囲として示します。国土地理院タイルと Terrarium は毎回取り直し、ローカルファイルは取得ではないので残しません。キャッシュ整理でファイルが消えると、その範囲も消えます。
+- DEM・DSM を選んでいないとき（開いたとき・Clear の後）は、ダウンロードし直さずに使える範囲を青・緑で示します。取得したファイルを使い回すソース（VS・長野県・オランダ・フランス・ニュージーランド）のうち、今のプロジェクトの出力先に残っているファイルの範囲です。取得元を選ぶと、その取得元の範囲だけを示します（DSM 側は組になる DSM）。国土地理院タイル・Terrarium・ローカルファイルを選んだときは、ほかの取得元の範囲は示しません。ファイルから作るので、QGIS の再起動やプラグインのリロードの後も表示され、開いているプロジェクトに合わせて変わり、ファイルが削除されれば合わせて削除されます。VS と長野県はタイルごとに使い回すので、残っているタイルの範囲です。オランダ・フランス・ニュージーランドは、前のファイルが Design Preview の範囲を丸ごと含むときだけ使い回し、少しでもはみ出すと範囲全体を取り直します。取得データは自動で削除されます（出力フォルダ構造を参照）。国土地理院タイルと Terrarium は毎回取り直し、ローカルファイルは取得ではないので示しません。
 
 ### 解析前の再取得
 
@@ -508,26 +506,24 @@ QGISプロジェクトが未保存の場合は `~/.qgis/forestry_operations_lite
 ```
 forestry_operations_lite/
 │
-├── dem/                          # 国土地理院 / Terrarium タイル（GeoTIFF）
-│   ├── gsi_dem5a_YYYYMMDD_HHMMSS.tif
-│   └── gsi_dem5a_YYYYMMDD_HHMMSS_utm53.tif   ← UTMに再投影済み
+├── analysis_dem/                 # 解析に使う DEM / DSM（取得1回ごとに合わせた1枚）
+│   │                             #   解析データを削除すると削除される
+│   ├── gsi/                      # 国土地理院（gsi_dem5a_YYYYMMDD_HHMMSS_utm53.tif ← UTMに再投影済み）
+│   ├── terrarium/                # Terrarium
+│   ├── vs/                       # VS LP/Grid（vs_grid_YYYYMMDD_HHMMSS.tif、静岡限定）
+│   ├── nagano/                   # 長野の DEM（nagano_sabo_／nagano_rinmu_…）と DSM（nagano_dsm_…）
+│   ├── netherlands/              # AHN4（ahn_dtm_…／ahn_dsm_…）
+│   ├── france/                   # IGN LiDAR HD（ign_lidarhd_mnt_…／ign_lidarhd_mns_…）
+│   └── new_zealand/              # LINZ（linz_dem_…）
 │
-├── nagano_sabo_dem/              # 長野県 砂防課 DEMタイル（長野限定・GeoTIFF）
-├── nagano_dchm/                  # 長野県 DCHM（樹冠高）タイル（長野限定）
-├── nagano_dsm/                   # DEM + DCHM から作ったDSM（長野限定）
-│   └── nagano_dsm_YYYYMMDD_HHMMSS.tif
-├── nagano_rinmu_dem/             # 長野県 林務部 DEMタイル（長野限定・GeoTIFF）
+├── tiles/                        # 次の取得で使い回すタイル
+│   │                             #   取得するたびに、前回の取得分より古いものが削除される
+│   ├── vs_dem/grid_YYYY/         # VS LP/Grid タイル（測量年ごと、静岡限定）
+│   ├── nagano_sabo_dem/          # 長野県 砂防課 DEMタイル
+│   ├── nagano_rinmu_dem/         # 長野県 林務部 DEMタイル
+│   └── nagano_dchm/              # 長野県 DCHM（樹冠高）タイル
 │
-├── remote_dem/                   # オランダ・フランス・ニュージーランドの DEM / DSM（GeoTIFF）
-│   ├── ahn_dtm_YYYYMMDD_HHMMSS.tif
-│   ├── ign_lidarhd_mns_YYYYMMDD_HHMMSS.tif
-│   └── linz_dem_YYYYMMDD_HHMMSS.tif
-│
-├── vs_lp_grid/                   # VS LP/Grid DEMタイル（静岡限定・GeoTIFF）
-│   ├── {タイルコード}.tif
-│   └── vs_grid_YYYYMMDD_HHMMSS.tif           ← マージ済み（複数タイル）
-│
-├── vs_lp_ground/                 # VS LP/Ground DSMタイル（静岡限定）
+├── vs_lp_ground/                 # VS LP/Ground DSMタイル（静岡限定。書き出したZIPがLASを指すので動かさない）
 │   ├── {タイルコード}.las                     ← 生LAS点群
 │   ├── {タイルコード}_dsm.tif               ← 変換済みDSM
 │   └── vs_dsm_YYYYMMDD_HHMMSS.tif            ← マージ済み（複数タイル）

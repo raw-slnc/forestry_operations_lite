@@ -204,7 +204,7 @@ missing, close QGIS and run in Command Prompt from your QGIS install's <code>bin
   <li>The fetched Virtual Shizuoka data extent is not continuously shown as a boundary in the preview. When the analysis area extends beyond the fetched VS LP/Grid DTM, the plugin asks whether to fetch it again (see <em>Re-fetching before analysis</em> below); VS LP -&gt; DSM is fetched again together with it.</li>
   <li>Local DEM/DSM files can be analyzed with partial overlap, using the available data. For Virtual Shizuoka data, fetching the data for the intended analysis range first avoids re-fetching at analysis time.</li>
   <li>VS LP -&gt; DSM downloads LAS files (~237 MB per tile) into <code>vs_lp_ground/</code> under the analysis output folder. There is no time-based expiry: after each successful VS LP -&gt; DSM run only the LAS tiles used by that run are kept and older LAS files are removed. Re-running the same area reuses the cached LAS without re-downloading. Delete <code>vs_lp_ground/</code> manually to reclaim space.</li>
-  <li>Fetched DEM/DSM files are cached in <code>dem/</code>, <code>vs_lp_grid/</code> and <code>remote_dem/</code>. Files referenced by a saved analysis or currently loaded are kept; once no longer referenced, cache cleanup removes them when the analysis list is next refreshed.</li>
+  <li>Fetched DEM/DSM data is kept in <code>analysis_dem/</code> and <code>tiles/</code>, and what is no longer needed is deleted automatically (see Data Deletion).</li>
 </ul>
 <div class="note">
   The DEM browser only offers VS LP/Grid DTM / VS LP -&gt; DSM when the current Design Preview extent overlaps Shizuoka Prefecture. Pan/zoom the preview into Shizuoka first if these options are not listed.<br>
@@ -216,7 +216,7 @@ missing, close QGIS and run in Command Prompt from your QGIS install's <code>bin
   <li>The DEM / DSM browser lists these sources only when the Design Preview overlaps the country: <strong>AHN4 DTM / DSM</strong> (Netherlands, 0.5 m), <strong>IGN LiDAR HD MNT / MNS</strong> (France, 0.5 m) and <strong>LINZ DEM</strong> (New Zealand, 1 m, DEM only).</li>
   <li>The DEM is fetched for the current Design Preview extent. For the Netherlands and France, the DSM from the same survey is then fetched automatically for the DEM extent.</li>
   <li>The DSM row can be cancelled, cleared and fetched again on its own. A DSM chosen later is also fetched for the DEM extent, so moving the map does not shift it. Clearing the DEM also clears the matching DSM.</li>
-  <li>Fetched files are saved in <code>remote_dem/</code> under the analysis output folder. When a file fetched earlier from the same source already covers the needed extent, it is used without downloading again. Cached DEM/DSM files are kept while an analysis references them or they are currently loaded. After they are no longer referenced, cache cleanup removes them when the analysis list is next refreshed.</li>
+  <li>Fetched files are saved in <code>analysis_dem/netherlands/</code>, <code>france/</code> and <code>new_zealand/</code> under the analysis output folder. When a file fetched earlier from the same source already covers the needed extent, it is used without downloading again. Fetched data is deleted automatically (see Data Deletion).</li>
   <li>LINZ DEM tiles are LERC-compressed. If the GDAL bundled with QGIS cannot read LERC (for example the Flatpak build), the plugin says so and does not fetch.</li>
 </ul>
 <div class="note">
@@ -500,7 +500,7 @@ USDA NRCS National Engineering Handbook, Part 630.</p>
   <tr><td><code>archive/&lt;name&gt;/</code></td><td>Internal storage for Named Exports, including <code>fol_archive.json</code>, saved <code>.qml</code> styles, enabled Flow Buffer GeoTIFFs, and the analysis DEM (<code>elev_relief.tif</code>)</td></tr>
 </table>
 <div class="note">
-  Active analysis runs are saved in subfolders whose names combine a three-digit run sequence with the number of output files: for example, <code>0017</code> is sequence 001 with 7 files, and <code>0030+2</code> is sequence 003 with 12 files. Runs are never deleted automatically &mdash; an overwrite run replaces its own sequence, otherwise the sequence increases. Deleting a middle sequence leaves it unused, while deleting the highest sequence frees it for reuse. <strong>Export to Project</strong> moves the selected active run to <code>archive/&lt;name&gt;/</code>; it is then managed under <strong>Named Exports</strong> and is not replaced by later overwrite analyses. Deleting an active run folder also lets the DEM/DSM cache cleanup free files in <code>dem/</code>, <code>vs_lp_grid/</code>, and <code>remote_dem/</code> that no remaining run references and that are not currently loaded. To keep the output folder and its cache from growing without bound, delete active run folders you no longer need directly in the file manager; cleanup runs when the plugin next refreshes the analysis list.
+  Active analysis runs are saved in subfolders whose names combine a three-digit run sequence with the number of output files: for example, <code>0017</code> is sequence 001 with 7 files, and <code>0030+2</code> is sequence 003 with 12 files. Runs are never deleted automatically &mdash; an overwrite run replaces its own sequence, otherwise the sequence increases. Deleting a middle sequence leaves it unused, while deleting the highest sequence frees it for reuse. <strong>Export to Project</strong> moves the selected active run to <code>archive/&lt;name&gt;/</code>; it is then managed under <strong>Named Exports</strong> and is not replaced by later overwrite analyses. Delete run folders you no longer need in the file manager. The fetched data that only they used is then deleted automatically (see Data Deletion).
 </div>
 </div>
 
@@ -716,6 +716,58 @@ protect.</p>
 </div>
 </div>
 
+<!-- ============================================================ -->
+<div class="sec">
+<h2>Data Deletion</h2>
+
+<p>FOL keeps the data it fetches in the project's FOL output folder and deletes what is no
+longer needed automatically.</p>
+<p><strong>Open folder</strong> (next to Data Area) opens this folder. It is enabled
+once the project has been saved.</p>
+
+<h3>Folders and when their data is deleted</h3>
+<table>
+  <tr><th></th><th>Folder</th><th>Contents</th><th></th></tr>
+  <tr><td>A</td><td>Numbered folders</td>
+      <td>Analysis data (runs and Named Exports)</td>
+      <td>Delete them manually when no longer needed.</td></tr>
+  <tr><td>B</td><td><code>analysis_dem/</code></td>
+      <td>The merged DEM/DSM used for analysis.</td>
+      <td>Deleted when the analysis data (A) is deleted.</td></tr>
+  <tr><td>C</td><td><code>tiles/</code></td>
+      <td>Fetched DEM and similar data, kept temporarily.</td>
+      <td>Each fetch deletes data older than the previous fetch.</td></tr>
+  <tr><td>D</td><td><code>vs_lp_ground/</code></td>
+      <td>Virtual Shizuoka LAS files and the DSM tiles converted and output from them</td>
+      <td>The folder is updated with each VS LP -&gt; DSM fetch.</td></tr>
+</table>
+
+<h3>When data is deleted automatically</h3>
+<ul>
+  <li>When the plugin starts or a project is opened</li>
+  <li>After an analysis and after <strong>Export to Project</strong></li>
+  <li>When you return to QGIS from another application and the analysis data has changed
+      (for example, a run folder was deleted in the file manager)</li>
+</ul>
+<p>Nothing is deleted while data is being fetched, an analysis is running or an export is
+in progress.</p>
+
+<h3>Deleting data manually</h3>
+<ul>
+  <li><strong>Analysis data:</strong> delete run folders you no longer need in the file manager.
+      The fetched data that only they used is then deleted automatically.</li>
+  <li><strong>Fetched data:</strong> it can be deleted at any time. The next fetch downloads it
+      again.</li>
+  <li>When you return to QGIS, the analysis list and the reusable range in Design Preview
+      (blue = DEM, green = DSM) are read again from the folder.</li>
+</ul>
+<div class="note">
+  Folders from earlier versions (<code>dem/</code>, <code>vs_lp_grid/</code>,
+  <code>nagano_*/</code>, <code>remote_dem/</code>) are moved into this layout automatically,
+  and the paths recorded in each analysis are updated.
+</div>
+</div>
+
 <hr>
 <p style="font-size:0.8em;color:#888;text-align:center;">
   Forestry Operations Lite &nbsp;|&nbsp; Developed by Avid Tree Work
@@ -769,7 +821,7 @@ protect.</p>
   <li>取得済みの Virtual Shizuoka data の範囲は、取得後にプレビュー上へ常時枠表示されるわけではありません。解析範囲が取得済みの VS LP/Grid DTM の外に出るときは、再取得するかを確認します（下の「解析前の再取得」参照）。VS LP -&gt; DSM も一緒に取り直します。</li>
   <li>通常のローカル DEM/DSM は一部範囲外でも利用可能な範囲で解析できます。Virtual Shizuoka data は、解析したい範囲を決めてから先に取得しておくと、解析時の再取得が要りません。</li>
   <li>VS LP -&gt; DSM は LAS ファイル（1タイル約 237 MB）を解析出力フォルダ内の <code>vs_lp_ground/</code> に保存します。期間による自動削除はなく、VS LP -&gt; DSM の実行が成功するたびに、その実行で使ったタイルの LAS だけを残して古い LAS を削除します。同じ範囲の再実行はキャッシュ済み LAS を再利用します（再ダウンロードなし）。容量を空けたいときは <code>vs_lp_ground/</code> を手動で削除してください。</li>
-  <li>取得した DEM/DSM ファイルは <code>dem/</code>、<code>vs_lp_grid/</code>、<code>remote_dem/</code> にキャッシュします。保存済み解析から参照されている、または現在読み込み中のファイルは保持し、参照されなくなったファイルは次に解析一覧を更新したときにキャッシュ整理で削除します。</li>
+  <li>取得した DEM/DSM は <code>analysis_dem/</code> と <code>tiles/</code> に置き、要らなくなったものは自動で削除されます（「データの削除」を参照）。</li>
 </ul>
 <div class="note">
   DEM ブラウザに VS LP/Grid DTM・VS LP -&gt; DSM が表示されるのは、今の Design Preview の範囲が静岡県と重なっている場合だけです。表示されない場合は、先にプレビューを静岡県内へズーム・パンしてください。<br>
@@ -781,7 +833,7 @@ protect.</p>
   <li>DEM / DSM ブラウザには、Design Preview がその国に掛かっているときだけ、<strong>AHN4 DTM / DSM</strong>（オランダ・0.5 m）、<strong>IGN LiDAR HD MNT / MNS</strong>（フランス・0.5 m）、<strong>LINZ DEM</strong>（ニュージーランド・1 m・DEM のみ）が表示されます。</li>
   <li>DEM は現在の Design Preview の範囲で取得します。オランダ・フランスでは、続けて同じ測量の DSM を DEM の範囲で自動取得します。</li>
   <li>DSM 行は単独で中止・Clear・再取得できます。あとから選んだ DSM も DEM の範囲で取得するため、地図を動かしてもずれません。DEM を Clear すると組の DSM もクリアします。</li>
-  <li>取得したファイルは解析出力フォルダ内の <code>remote_dem/</code> に保存します。同じソースで前に取得したファイルが必要な範囲を覆っていれば、ダウンロードせずにそれを使います。解析から参照されている、または現在読み込み中の DEM/DSM は保持します。参照されなくなったキャッシュは、次に解析一覧を更新したときに削除します。</li>
+  <li>取得したファイルは解析出力フォルダ内の <code>analysis_dem/</code> の <code>netherlands/</code>・<code>france/</code>・<code>new_zealand/</code> に保存します。同じソースで前に取得したファイルが必要な範囲を覆っていれば、ダウンロードせずにそれを使います。取得データは自動で削除されます（「データの削除」を参照）。</li>
   <li>LINZ DEM のタイルは LERC 圧縮です。QGIS に同梱の GDAL が LERC を読めない場合（Flatpak 版など）は、その旨を表示して取得しません。</li>
 </ul>
 <div class="note">
@@ -1044,7 +1096,7 @@ USDA NRCS National Engineering Handbook, Part 630。</p>
   <tr><td><code>archive/&lt;名前&gt;/</code></td><td>Named Exportsの内部保存先。<code>fol_archive.json</code>、保存済み<code>.qml</code>スタイル、有効なFlow BufferのGeoTIFF、解析のDEM（<code>elev_relief.tif</code>）を含む</td></tr>
 </table>
 <div class="note">
-  実行中の解析結果は、3桁の解析シーケンスと出力ファイル数を組み合わせた名前のサブフォルダに保存します。例えば<code>0017</code>はシーケンス001・7ファイル、<code>0030+2</code>はシーケンス003・12ファイルです。解析結果は自動削除せず、上書き解析は同じシーケンスを差し替え、それ以外はシーケンスが増えます。途中のシーケンスを削除しても再使用せず、最大シーケンスを削除した場合は次回その番号を再利用します。<strong>Export to Project</strong> は選択した解析Runを <code>archive/&lt;名前&gt;/</code> へ移し、以後は <strong>Named Exports</strong> で管理します。後から行う上書き解析では置き換わりません。実行中の解析フォルダを削除すると、残る解析から参照されず、現在読み込み中でもない<code>dem/</code>、<code>vs_lp_grid/</code>、<code>remote_dem/</code>内のファイルをDEM/DSMキャッシュ整理が解放できるようになります。出力フォルダとキャッシュが際限なく肥大しないよう、不要な解析フォルダはファイルマネージャで直接削除してください。キャッシュ整理はプラグインが次に解析一覧を更新したときに実行します。
+  実行中の解析結果は、3桁の解析シーケンスと出力ファイル数を組み合わせた名前のサブフォルダに保存します。例えば<code>0017</code>はシーケンス001・7ファイル、<code>0030+2</code>はシーケンス003・12ファイルです。解析結果は自動削除せず、上書き解析は同じシーケンスを差し替え、それ以外はシーケンスが増えます。途中のシーケンスを削除しても再使用せず、最大シーケンスを削除した場合は次回その番号を再利用します。<strong>Export to Project</strong> は選択した解析Runを <code>archive/&lt;名前&gt;/</code> へ移し、以後は <strong>Named Exports</strong> で管理します。後から行う上書き解析では置き換わりません。不要な解析フォルダはファイルマネージャで削除してください。その解析だけが使っていた取得データも自動で削除されます（「データの削除」を参照）。
 </div>
 </div>
 
@@ -1139,7 +1191,7 @@ QGISスタイルは隣接する<code>.qml</code>へ保存し、有効なFlow Buf
 
 <ul>
   <li><strong>使用条件:</strong> <code>webodm_importer</code> がインストールされていて、DEM ソースが VS LP/Grid（静岡）・AHN4 DTM（オランダ）・IGN LiDAR HD MNT（フランス）・LINZ DEM（ニュージーランド）のいずれかであること。DSM はどのソースでも任意で、DSM Data がセットされていれば含めます。</li>
-  <li><strong>Export</strong> は条件が揃うと押せるようになり、書き出したZIPが有効な間はグレーになります。<strong>Open in WODMI</strong> はZIPを書き出すと押せるようになり、DTM・DSM が変わる（選び直し・Clear・取り直し）か、ZIPが消えるまで押せるままです。<strong>Cancel</strong> で書き出しを中止します。</li>
+  <li><strong>Export</strong> は条件が揃うと押せるようになり、書き出したZIPが有効な間はグレーになります。<strong>Open in WODMI</strong> はZIPを書き出すと押せるようになり、DTM・DSM が変わる（選び直し・Clear・取り直し）か、ZIPが削除されるまで押せるままです。<strong>Cancel</strong> で書き出しを中止します。</li>
 </ul>
 
 <table>
@@ -1206,6 +1258,52 @@ WebODM の DTM/DSM アセットを Forestry Operations Lite の DEM/DSM ブラ�
 
 <div class="important-note">
   FOLは、施業が可能か不可能かを決定しません。その場所で何が起きているか、施業によって何が変わり得るか、判断の前に何を確かめるかを考えるための共通の出発点を作ります。最終的な読み取りと判断は、森林を知り、そこで仕事をする人に残されます。
+</div>
+</div>
+
+<!-- ============================================================ -->
+<div class="sec">
+<h2>データの削除</h2>
+
+<p>FOL は取得したデータをプロジェクトの FOL 出力フォルダに置き、要らなくなったものを自動で削除します。</p>
+<p>Data Area の右の <strong>Open folder</strong>
+でこのフォルダを開けます（プロジェクトを保存すると押せます）。</p>
+
+<h3>フォルダと削除されるとき</h3>
+<table>
+  <tr><th></th><th>フォルダ</th><th>中身</th><th></th></tr>
+  <tr><td>A</td><td>連番フォルダ</td>
+      <td>解析データ（解析番号・Named Exports）</td>
+      <td>要らなくなったら手動で削除します。</td></tr>
+  <tr><td>B</td><td><code>analysis_dem/</code></td>
+      <td>解析に使う結合した DEM・DSM。</td>
+      <td>（A）解析データを削除すると削除されます。</td></tr>
+  <tr><td>C</td><td><code>tiles/</code></td>
+      <td>一時的に保存している取得したDEM等</td>
+      <td>取得するたびに、前回の取得分より古いものが削除されます。</td></tr>
+  <tr><td>D</td><td><code>vs_lp_ground/</code></td>
+      <td>VIRTUAL SHIZUOKA の LAS と、変換し出力した DSM タイル</td>
+      <td>VS LP -&gt; DSM を取得するたびに、フォルダ内が更新されます。</td></tr>
+</table>
+
+<h3>自動で削除するとき</h3>
+<ul>
+  <li>プラグインを起動したとき、プロジェクトを開いたとき</li>
+  <li>解析の後、<strong>Export to Project</strong> の後</li>
+  <li>他のアプリから QGIS に戻ったとき、解析データが変わっていれば（ファイルマネージャーで解析番号のフォルダを削除したときなど）</li>
+</ul>
+<p>取得・解析・書き出しの途中は削除しません。</p>
+
+<h3>手動で削除するとき</h3>
+<ul>
+  <li><strong>解析データ:</strong> 要らなくなった解析番号のフォルダはファイルマネージャーで削除してください。
+      その解析だけが使っていた取得データは、その後、自動で削除されます。</li>
+  <li><strong>取得データ:</strong> いつ削除しても構いません。次の取得で取り直します。</li>
+  <li>QGIS に戻ると、解析番号の一覧と Design Preview の使い回せる範囲（青＝DEM、緑＝DSM）をフォルダから読み直します。</li>
+</ul>
+<div class="note">
+  前の版のフォルダ（<code>dem/</code>、<code>vs_lp_grid/</code>、<code>nagano_*/</code>、<code>remote_dem/</code>）は
+  自動でこの配置に移し、各解析に記録された場所も書き換えます。
 </div>
 </div>
 

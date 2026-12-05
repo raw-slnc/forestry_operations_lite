@@ -14,12 +14,15 @@ done を受けた dockwidget 側（メインスレッド）。
 
 import datetime
 import os
+import shutil
 import string
 import traceback
 
 import numpy as np
 from qgis.PyQt.QtCore import QThread, pyqtSignal
 from qgis.core import Qgis, QgsMessageLog
+
+from .cache_layout import record_fetch
 
 
 class DemFetchCancelled(Exception):
@@ -210,13 +213,14 @@ def _box_needed(box, need, grid):
     return c0 < c1 and r0 < r1 and bool(need[r0:r1, c0:c1].any())
 
 
-def fetch_vs_grid(ctx, codes, out_dir, bbox=None):
+def fetch_vs_grid(ctx, codes, out_dir, bbox=None, merged_dir=None, protect=()):
     """Virtual Shizuoka LP/Grid タイルを S3 から取得して DEM にする。
 
     bbox（EPSG:6676）を渡すと、新しい年度から順に、まだ値の無い所に掛かるタイルだけを取って
     重ねる（新しい年度が上。新しい年度のタイルの欠けは古い年度で埋まる）。年度ごとのタイルの方式
     （2022年は 1000m×750m）で範囲と重なるかを確かめる。
     タイルの取得に失敗したら、黙って飛ばさずに止める（欠けた DEM で解析させない）。
+    取得できたら、前回の取得分より古いタイルを削除する（protect のパスは残す）。
 
     戻り値: {"loader": DEMLoader, "tif_path": str, "resolved": {code: year}}
     """
@@ -226,7 +230,10 @@ def fetch_vs_grid(ctx, codes, out_dir, bbox=None):
                         merge_tifs, tile_bbox, YEAR_SCHEME)
     from osgeo import gdal
 
+    # out_dir はタイル（使い回す）、merged_dir は合わせた DEM（解析に使う）の置き場所
+    merged_dir = merged_dir or out_dir
     ctx.watch_dir(out_dir)
+    ctx.watch_dir(merged_dir)
     if bbox is None:
         bbox = _codes_bbox(codes)
     try:
@@ -280,17 +287,27 @@ def fetch_vs_grid(ctx, codes, out_dir, bbox=None):
     ctx.check()
     ctx.report("Processing…")
     tif_paths = [t for _y, t in reversed(layers)]  # 古い順（後に並べた新しい年度が上）
-    if len(tif_paths) == 1:
-        tif_path = tif_paths[0]
-    else:
-        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        tif_path = os.path.join(out_dir, f"vs_grid_{ts}.tif")
-        merge_tifs(tif_paths, tif_path, src_nodata=-9999.0)
+    tif_path = _merged_dem(tif_paths, merged_dir, "vs_grid",
+                           lambda dst: merge_tifs(tif_paths, dst, src_nodata=-9999.0))
+    record_fetch(out_dir, tif_paths, protect)
 
     dem_loader = DEMLoader()
     dem_loader.load(tif_path)
     return {"loader": dem_loader, "tif_path": tif_path, "resolved": resolved,
             "missing_ratio": float(need.mean())}
+
+
+def _merged_dem(tif_paths, merged_dir, prefix, merge):
+    """解析に使う DEM を merged_dir に1枚作る。タイル1枚でも写しを作り、
+    使い回すタイル（tiles/）と解析に使う DEM（analysis_dem/）を分ける。"""
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    os.makedirs(merged_dir, exist_ok=True)
+    tif_path = os.path.join(merged_dir, f"{prefix}_{ts}.tif")
+    if len(tif_paths) == 1:
+        shutil.copyfile(tif_paths[0], tif_path)
+    else:
+        merge(tif_path)
+    return tif_path
 
 
 def _codes_bbox(codes):
@@ -424,18 +441,23 @@ def _tile_progress(ctx, prefix, place_fmt="{}"):
     return _cb
 
 
-def fetch_nagano_tiles(ctx, codes, out_dir, download, merged_prefix):
+def fetch_nagano_tiles(ctx, codes, out_dir, download, merged_prefix, merged_dir=None,
+                       protect=()):
     """長野県の DEM タイル（砂防課・林務部 共通）を取得して DEM にする。
 
     download      : nagano_sabo / nagano_rinmu の download_tile_tif
     merged_prefix : 複数タイルを結合したときのファイル名の先頭
+    merged_dir    : 結合した DEM の置き場所（解析に使う）。out_dir はタイル（使い回す）
+    protect       : 古いタイルを削除するときに残すパス（読み込み中の DEM など）
     戻り値: {"loader": DEMLoader, "tif_path": str, "n_tiles": int, "missing": [code]}
     """
     from .terrain.dem_loader import DEMLoader
     from .vs_lp import merge_tifs
 
     cancel_excs = _cancel_exceptions()
+    merged_dir = merged_dir or out_dir
     ctx.watch_dir(out_dir)
+    ctx.watch_dir(merged_dir)
     tif_paths = []
     missing = []
     n = len(codes)
@@ -459,12 +481,9 @@ def fetch_nagano_tiles(ctx, codes, out_dir, download, merged_prefix):
         raise DemFetchError("⚠ No tiles could be fetched for this area.")
 
     ctx.report("Processing…")
-    if len(tif_paths) == 1:
-        tif_path = tif_paths[0]
-    else:
-        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        tif_path = os.path.join(out_dir, f"{merged_prefix}_{ts}.tif")
-        merge_tifs(tif_paths, tif_path)
+    tif_path = _merged_dem(tif_paths, merged_dir, merged_prefix,
+                           lambda dst: merge_tifs(tif_paths, dst))
+    record_fetch(out_dir, tif_paths, protect)
 
     dem_loader = DEMLoader()
     dem_loader.load(tif_path)
@@ -516,7 +535,7 @@ def _validate_dchm_tile(code, path):
     return True, ""
 
 
-def fetch_nagano_dchm_dsm(ctx, codes, dchm_out_dir, dsm_out_dir, dem_tif_path):
+def fetch_nagano_dchm_dsm(ctx, codes, dchm_out_dir, dsm_out_dir, dem_tif_path, protect=()):
     """DCHM（樹冠高）タイルを取得・検査し、全部そろえば DEM に加算して DSM を作る。
 
     戻り値（status で分かれる。取れなかったときの Retry 等の窓はメインスレッドで出す）:
@@ -562,13 +581,17 @@ def fetch_nagano_dchm_dsm(ctx, codes, dchm_out_dir, dsm_out_dir, dem_tif_path):
     if len(dchm_paths) != len(codes):
         return {"status": "incomplete", "missing": missing, "invalid": invalid,
                 "invalid_paths": invalid_paths}
+    # そろったら、前回の取得分より古い DCHM タイルを削除する
+    record_fetch(dchm_out_dir, dchm_paths, protect)
 
     ctx.report("Merging DCHM…")
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     if len(dchm_paths) == 1:
         dchm_merged = dchm_paths[0]
     else:
-        dchm_merged = os.path.join(dchm_out_dir, f"dchm_{ts}.tif")
+        # 合わせた DCHM は DSM を作るための途中のもの。タイルの置き場所には置かない
+        os.makedirs(dsm_out_dir, exist_ok=True)
+        dchm_merged = os.path.join(dsm_out_dir, f"dchm_{ts}.tif")
         merge_tifs(dchm_paths, dchm_merged)
 
     ctx.check()

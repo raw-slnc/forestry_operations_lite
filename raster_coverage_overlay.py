@@ -99,9 +99,16 @@ class RasterCoverageOverlay:
         self._directions = directions
         self._direction = directions[0]  # compatibility for existing callers/tests
         self._spacing_px = spacing_px
-        self._geometry = None
-        self._crs = None
-        self._exclusion_loaders = ()
+        # 描く範囲。取得元ごとの組（group）に分け、組の中は
+        # (QgsGeometry, QgsCoordinateReferenceSystem) を並べて持つ（座標系の
+        # 違う範囲を一度に描くため）。組ごとに別々に描くので、重なった所は
+        # 線が二重になって濃く、重ならない所は薄く出る。枠線も組ごとに描き、
+        # 合わせて一つにしないので、どの組の枠線も消えない。
+        self._groups = []
+        # 組ごとの線の向き（None はこの網目の向き）。長野の砂防課・林務部の
+        # ように種類の重なる取得元は一方向ずつにし、重なった所だけ網目になる。
+        self._group_directions = []
+        self._exclusions = ()
         # 解析を見ている間は描かない。範囲の更新は受け付けて覚えておき、
         # 戻したときに最新の範囲で描く。
         self._suppressed = False
@@ -136,16 +143,47 @@ class RasterCoverageOverlay:
 
     def set_geometry(self, geometry, crs):
         """Set an arbitrary coverage shape and its CRS."""
-        if geometry is None or geometry.isEmpty() or crs is None or not crs.isValid():
+        self.set_pieces(((geometry, crs),))
+
+    def set_pieces(self, pieces):
+        """Set one coverage area made of shapes, each with its own CRS."""
+        self.set_groups((pieces,))
+
+    def set_groups(self, groups, directions=None):
+        """Set coverage areas drawn separately (one per source).
+
+        Each group is a list of (geometry, CRS) pairs.  Where groups overlap
+        the lines are drawn twice and look darker; every group keeps its
+        own outline.  ``directions`` gives each group its own line
+        directions (a tuple of -1/1, or None for this overlay's).
+        """
+        groups = list(groups)
+        if directions is None:
+            directions = [None] * len(groups)
+        kept = []
+        kept_directions = []
+        for pieces, group_directions in zip(groups, directions):
+            pieces = [(QgsGeometry(geometry), crs) for geometry, crs in pieces
+                      if geometry is not None and not geometry.isEmpty()
+                      and crs is not None and crs.isValid()]
+            if pieces:
+                kept.append(pieces)
+                kept_directions.append(tuple(group_directions) if group_directions else None)
+        if not kept:
             self.reset()
             return
-        self._geometry = QgsGeometry(geometry)
-        self._crs = crs
+        self._groups = kept
+        self._group_directions = kept_directions
         self.redraw()
 
-    def set_exclusion_loaders(self, loaders):
-        """Hide this guide beneath already fetched raster footprints."""
-        self._exclusion_loaders = tuple(loader for loader in loaders if loader is not None)
+    def set_exclusion_loaders(self, loaders, pieces=()):
+        """Hide this guide beneath already fetched raster footprints.
+
+        ``pieces`` adds fetched areas given as (geometry, CRS) pairs.
+        """
+        exclusions = [loader_footprint(loader) for loader in loaders if loader is not None]
+        exclusions.extend(pieces)
+        self._exclusions = tuple(piece for piece in exclusions if piece is not None)
         self.redraw()
 
     def set_suppressed(self, suppressed):
@@ -157,8 +195,8 @@ class RasterCoverageOverlay:
         self.redraw()
 
     def reset(self):
-        self._geometry = None
-        self._crs = None
+        self._groups = []
+        self._group_directions = []
         if self._line_halo is not None:
             self._line_halo.reset(Qgis.GeometryType.Line)
         self._lines.reset(Qgis.GeometryType.Line)
@@ -169,60 +207,82 @@ class RasterCoverageOverlay:
             self._line_halo.reset(Qgis.GeometryType.Line)
         self._lines.reset(Qgis.GeometryType.Line)
         self._outline.reset(Qgis.GeometryType.Line)
-        if self._suppressed or self._geometry is None or self._geometry.isEmpty():
+        if self._suppressed or not self._groups:
             return
-
-        area = QgsGeometry(self._geometry)
-        canvas_crs = self._canvas.mapSettings().destinationCrs()
-        try:
-            if self._crs.isValid() and canvas_crs.isValid() and self._crs != canvas_crs:
-                area.transform(QgsCoordinateTransform(
-                    self._crs, canvas_crs,
-                    QgsProject.instance().transformContext()))
-        except QgsCsException:
-            return
-
-        # The yellow pre-fetch mesh remains only where data has not already
-        # been fetched.  Blue DEM and green DSM footprints therefore stay
-        # legible instead of forming a three-colour grid.
-        for loader in self._exclusion_loaders:
-            footprint = loader_footprint(loader)
-            if footprint is None:
-                continue
-            excluded, excluded_crs = footprint
-            try:
-                if (excluded_crs.isValid() and canvas_crs.isValid()
-                        and excluded_crs != canvas_crs):
-                    excluded.transform(QgsCoordinateTransform(
-                        excluded_crs, canvas_crs,
-                        QgsProject.instance().transformContext()))
-            except QgsCsException:
-                continue
-            area = area.difference(excluded)
-            if area.isEmpty():
-                return
 
         extent = self._canvas.extent()
         map_units_per_pixel = self._canvas.mapUnitsPerPixel()
         if extent.isEmpty() or map_units_per_pixel <= 0:
             return
+        canvas_crs = self._canvas.mapSettings().destinationCrs()
         view = extent.buffered(map_units_per_pixel * self._spacing_px * 2)
-        visible_area = area.clipped(view)
-        if visible_area.isEmpty():
-            return
-
-        boundary = visible_area.constGet().boundary()
-        if boundary is not None:
-            self._outline.setToGeometry(QgsGeometry(boundary))
         spacing = map_units_per_pixel * self._spacing_px
-        polylines = []
-        for direction in self._directions:
-            polylines.extend(self._diagonal_lines(view, spacing, direction).asMultiPolyline())
-        lines = QgsGeometry.fromMultiPolylineXY(polylines)
-        clipped_lines = lines.intersection(visible_area)
-        if self._line_halo is not None:
-            self._line_halo.setToGeometry(clipped_lines)
-        self._lines.setToGeometry(clipped_lines)
+        grids = {}
+
+        def grid_for(directions):
+            if directions not in grids:
+                polylines = []
+                for direction in directions:
+                    polylines.extend(
+                        self._diagonal_lines(view, spacing, direction).asMultiPolyline())
+                grids[directions] = QgsGeometry.fromMultiPolylineXY(polylines)
+            return grids[directions]
+
+        # The yellow pre-fetch mesh remains only where data has not already
+        # been fetched.  Blue DEM and green DSM footprints therefore stay
+        # legible instead of forming a three-colour grid.
+        excluded = (self._union_in(self._exclusions, canvas_crs)
+                    if self._exclusions else None)
+
+        outlines = []
+        lines = []
+        directions_list = self._group_directions or [None] * len(self._groups)
+        for pieces, group_directions in zip(self._groups, directions_list):
+            grid = grid_for(group_directions or self._directions)
+            area = self._union_in(pieces, canvas_crs)
+            if area is None or area.isEmpty():
+                continue
+            if excluded is not None and not excluded.isEmpty():
+                area = area.difference(excluded)
+                if area.isEmpty():
+                    continue
+            visible_area = area.clipped(view)
+            if visible_area.isEmpty():
+                continue
+            boundary = visible_area.constGet().boundary()
+            if boundary is not None:
+                outlines.append(QgsGeometry(boundary))
+            clipped = grid.intersection(visible_area)
+            if not clipped.isEmpty():
+                lines.append(clipped)
+        if not outlines and not lines:
+            return
+        # 組ごとの線・枠線は合わせず、部分として並べる（重なりは二重に描く）
+        if outlines:
+            self._outline.setToGeometry(QgsGeometry.collectGeometry(outlines))
+        if lines:
+            collected = QgsGeometry.collectGeometry(lines)
+            if self._line_halo is not None:
+                self._line_halo.setToGeometry(collected)
+            self._lines.setToGeometry(collected)
+
+    @staticmethod
+    def _union_in(pieces, canvas_crs):
+        """Union of (geometry, CRS) pieces in the canvas CRS; None if none."""
+        parts = []
+        for geometry, crs in pieces:
+            part = QgsGeometry(geometry)
+            try:
+                if crs.isValid() and canvas_crs.isValid() and crs != canvas_crs:
+                    part.transform(QgsCoordinateTransform(
+                        crs, canvas_crs, QgsProject.instance().transformContext()))
+            except QgsCsException:
+                continue
+            if not part.isEmpty():
+                parts.append(part)
+        if not parts:
+            return None
+        return parts[0] if len(parts) == 1 else QgsGeometry.unaryUnion(parts)
 
     @staticmethod
     def _diagonal_lines(box, spacing, direction):
