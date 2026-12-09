@@ -2901,9 +2901,13 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self.spinVelocityCoef.setToolTip("Flow velocity coef. v_coef [m/s]  velocity = v_coef × tan(slope)^0.5\nForest: 0.3, grass: 0.6, pavement: 1.5")
         self._lbl_vel_coef = QtWidgets.QLabel("Flow velocity coef.")
         self._lbl_runoff_coef = QtWidgets.QLabel("Runoff coef. C")
+        from .terrain import analysis as _ta
+        _k = _ta.FLOW_CANOPY_COEFFICIENTS
+        _runoff_hint = ("0.1–1.0  (forest 0.3, grass 0.6, bare soil 0.9;  "
+                        f"DSM: {_k['c_forest']:g}–{_k['c_bare']:g})")
         _pf_defs = [
             ("i_peak",              self.spinRainfall,      "Peak rainfall intensity  1–500 mm/h"),
-            (self._lbl_runoff_coef, self.spinRunoff,        "0.1–1.0  (forest 0.3, grass 0.6, bare soil 0.9)"),
+            (self._lbl_runoff_coef, self.spinRunoff,        _runoff_hint),
             ("Total rainfall",      self.spinTotalRainfall, "Total precipitation for the period  1–2000 mm"),
             ("Duration T",          self.spinDuration,      "Rainfall duration vs. Tc  0.5–72 h"),
             (self._lbl_vel_coef,    self.spinVelocityCoef,  "Forest 0.3, grass 0.6, pavement 1.5  (0.01–5.0 m/s)"),
@@ -8757,14 +8761,22 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         has_dsm = bool(self._dsm_path)
         self._lbl_runoff_coef.setText("Fallback runoff coef. C" if has_dsm else "Runoff coef. C")
         self._lbl_vel_coef.setText("Fallback flow velocity coef." if has_dsm else "Flow velocity coef.")
-        for w, tooltip in (
-            (self.spinRunoff, "Runoff coefficient C"),
+        from .terrain import analysis as _ta
+        k = _ta.FLOW_CANOPY_COEFFICIENTS
+        for w, tooltip, bare, forest in (
+            (self.spinRunoff, "Runoff coefficient C", k["c_bare"], k["c_forest"]),
             (self.spinVelocityCoef,
-             "Flow velocity coef. [m/s]: velocity = coef. x tan(slope)^0.5"),
+             "Flow velocity coef. [m/s]: velocity = coef. x tan(slope)^0.5",
+             k["v_bare"], k["v_forest"]),
         ):
             w.setEnabled(True)
-            w.setToolTip("Used for missing DSM cells; valid DSM cells use canopy height"
-                         if has_dsm else tooltip)
+            w.setToolTip(
+                "Used for missing DSM cells. Valid DSM cells take it from canopy height\n"
+                f"(DSM - DEM): {k['cs_bare']:g} m or lower {bare:g} (bare ground), "
+                f"{k['cs_forest']:g} m or higher {forest:g} (forest),\n"
+                "in a straight line between. Canopy height does not tell the ground:\n"
+                "a road under trees is taken as forest."
+                if has_dsm else tooltip)
             hint_label, manual_hint = self._flow_coef_hints[w]
             hint_label.setText("DSM gaps only. " + manual_hint if has_dsm else manual_hint)
 

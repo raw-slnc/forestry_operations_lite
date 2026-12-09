@@ -538,7 +538,12 @@ poor drainage, weak ground, and higher mud risk.</p>
 <strong>Mean load</strong> (sustained), and <strong>Time load</strong> (Tc, response
 speed). Peak and Mean differ by terrain concentration as well as by the storm's
 peakiness. When DSM is set, the runoff and velocity coefficients vary per cell
-from canopy height.</p>
+from canopy height (DSM − DEM): 3 m or lower is taken as bare ground (runoff
+0.55, velocity 0.60), 10 m or higher as forest (runoff 0.15, velocity 0.30), and
+heights between change them in a straight line (6.5 m: 0.35 and 0.45). Cells
+without DSM use the coefficients entered. Canopy height does not tell the state
+of the ground: a road or trodden ground under trees is taken as forest, and a
+felled area as bare ground.</p>
 
 <h3>Analysis Layer Display (Filter / Buffer)</h3>
 <p>In the Analysis panel, cycling the Flow button switches Peak load → Mean load →
@@ -1135,7 +1140,10 @@ USDA NRCS National Engineering Handbook, Part 630。</p>
 <p>時間‐面積法（Clark 単位図法）で、水系に沿った水理的な負荷を推計。
 <strong>Peak load</strong>（急性）・<strong>Mean load</strong>（持続）・<strong>Time load</strong>
 （Tc、応答の速さ）の3レイヤーを出力。Peak と Mean は雨の尖りに加えて地形の集中性で差が出ます。
-DSM 設定時は樹冠高から流出係数・流速係数を地点ごとに可変。</p>
+DSM 設定時は樹冠高（DSM − DEM）から流出係数・流速係数を地点ごとに可変。
+樹冠高 3 m 以下は裸地（流出係数 0.55・流速係数 0.60）、10 m 以上は林地（0.15・0.30）とし、
+その間は高さに応じて直線で変えます（6.5 m なら 0.35・0.45）。DSM の無いセルは入力した係数を使います。
+樹冠高は地面の状態を表さないため、木の下の道や踏み固められた所は林地として、伐採跡は裸地として扱われます。</p>
 
 <h3>解析レイヤー表示（Filter / Buffer）</h3>
 <p>Analysis パネルで Flow ボタンを押すと Peak load → Mean load → Time load と切替わります。
