@@ -2872,7 +2872,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self.spinRainfall.setRange(1, 500); self.spinRainfall.setValue(50); self.spinRainfall.setSuffix(" mm/h")
         self.spinRainfall.setToolTip(
             "Peak rainfall intensity i_peak [mm/h] for the design storm.\n"
-            "Must be >= total / duration (mean intensity); lower values are clamped.")
+            "Must be >= total / duration (mean intensity); lower values are clamped.\n"
+            "The storm is a triangle that holds the total within the duration, so a value\n"
+            "below twice the mean intensity is computed as twice the mean intensity.")
         self.spinRunoff   = QtWidgets.QDoubleSpinBox()
         self.spinRunoff.setRange(0.1, 1.0); self.spinRunoff.setValue(0.8); self.spinRunoff.setSingleStep(0.05)
         self.spinRunoff.setToolTip("Runoff coefficient C")

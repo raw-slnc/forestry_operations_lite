@@ -451,7 +451,10 @@ USDA NRCS National Engineering Handbook, Part 630.</p>
   <tr>
     <td><strong>i_peak (peak rainfall intensity)</strong></td>
     <td>Peak intensity of the design storm [mm/h]. Must be at least the mean
-    intensity (<code>total ÷ duration</code>). The three rain fields bound each
+    intensity (<code>total ÷ duration</code>). The design storm is a triangle that
+    holds the total within the duration, so a value below twice the mean intensity
+    is computed as twice the mean intensity (e.g. 100 mm in 3 h: 50 mm/h is
+    computed as 66.7 mm/h). The three rain fields bound each
     other dynamically — an inconsistent combination cannot be entered, and a
     field flashes when it is pinned by the constraint.</td>
   </tr>
@@ -1052,6 +1055,9 @@ USDA NRCS National Engineering Handbook, Part 630。</p>
   <tr>
     <td><strong>i_peak（最大降雨強度）</strong></td>
     <td>設計降雨のピーク強度 [mm/h]。平均強度（<code>総雨量 ÷ 継続時間</code>）以上が必須。
+    設計降雨は総量を継続時間内に収める三角形のため、平均強度の2倍に満たない値は
+    平均強度の2倍のピークとして計算します（例：100 mm・3 h では、50 mm/h を入れても
+    66.7 mm/h で計算します）。
     3つの雨量欄は互いの受付範囲を動的に制限し、矛盾する組み合わせは入力できません
     （制約で丸められた欄は背景が点滅）。</td>
   </tr>

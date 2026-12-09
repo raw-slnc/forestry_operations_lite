@@ -586,8 +586,9 @@ def triangular_hyetograph(total_mm, duration_h, i_peak_mmh, peak_frac=0.4,
     """三角形（＋下限裾）の設計ハイエトグラフ。
 
     高さ i_peak・面積 total_mm の三角形を作る（底辺 = 2·total/i_peak）。
-    底辺が duration_h を超える場合は底辺 = duration_h に詰め、実効ピークを
-    2·total/duration に下げる（＝ i_peak が平均強度を下回る指定は無効）。
+    底辺が duration_h を超える場合（i_peak < 2·平均強度）は底辺 = duration_h
+    に詰め、実効ピークを 2·total/duration に上げる（総量を継続時間内に収める
+    ため。平均強度の2倍に満たない i_peak は指定どおりにならない）。
     山の位置は底辺の peak_frac（既定 0.4）。
 
     底辺が duration_h より短い（i_peak > 2·平均）ときは、三角形の後ろの
