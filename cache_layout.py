@@ -5,7 +5,7 @@ rule for removing it.
 出力先（プロジェクトフォルダ/forestry_operations_lite）の取得データは、残す
 決まりの違う二つに分けて置く::
 
-    analysis_dem/   解析に使う結合した DEM・DSM（取得1回ごとに1枚）
+    analysis_dem/   解析に使う結合した DEM・DSM（VS・長野DEMは同じ元タイルなら再利用）
         gsi/ terrarium/ vs/ nagano/ netherlands/ france/ new_zealand/
                     … 解析データを削除すると削除する（読み込み中は残す）
     tiles/          使い回すタイル（次の取得でそのまま使う単位）
@@ -46,6 +46,7 @@ NAGANO_DCHM_TILES = "nagano_dchm"
 # タイルのフォルダごとの取得の記録（今回と前回の2回分）
 FETCH_RECORD = ".fetches.json"
 _KEPT_FETCHES = 2
+MERGE_RECORD_SUFFIX = ".merge.json"
 
 # タイルに付いて一緒に消す・移すファイル
 _SIDECAR_SUFFIXES = (".aux.xml", ".sources.json")
@@ -285,7 +286,8 @@ def collect_garbage(out_dir, keep):
     tiles/ は扱わない（取得のたびに record_fetch で削除する）。
     戻り値: 削除したファイルの数。
     """
-    keep = {os.path.normpath(p) for p in keep if p}
+    from .analysis_restore import referenced_paths
+    keep = {os.path.normpath(p) for p in keep if p} | referenced_paths(out_dir)
     removed = 0
     analysis_root = os.path.join(out_dir, ANALYSIS_DEM)
     for root, _dirs, names in os.walk(analysis_root):
@@ -293,8 +295,9 @@ def collect_garbage(out_dir, keep):
             path = os.path.normpath(os.path.join(root, name))
             if path in keep or name.startswith("."):
                 continue
-            # 残す DEM に付く .aux.xml は残す
-            if name.endswith(".aux.xml") and path[:-len(".aux.xml")] in keep:
+            # 残す DEM の補助情報と、再利用判定の記録も残す
+            if any(name.endswith(suffix) and path[:-len(suffix)] in keep
+                   for suffix in (".aux.xml", MERGE_RECORD_SUFFIX)):
                 continue
             try:
                 os.remove(path)

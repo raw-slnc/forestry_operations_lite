@@ -7,6 +7,7 @@ from qgis.PyQt import QtWidgets, uic
 from qgis.PyQt.QtCore import QEvent, QSettings, QSignalBlocker, Qt, QTimer, QUrl, pyqtSignal
 from qgis.PyQt.QtGui import QColor, QDesktopServices, QIcon, QKeySequence
 from qgis.core import (
+    QgsApplication,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsLayerTreeGroup,
@@ -1675,6 +1676,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     def _terrain_loader(self, loader):
         self._terrain_loader_value = loader
         self._show_dem_dsm_coverage("dem")
+        self._sync_dem_ready_state()
+        self._set_coverage_suppressed(loader is None)
 
     @property
     def _dsm_loader(self):
@@ -1685,8 +1688,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._dsm_loader_value = loader
         self._show_dem_dsm_coverage("dsm")
 
-    # 取得元の選択（センチネルかファイルのパス）。変わったら、使い回せる範囲を
-    # その取得元に合わせて示し直す。
+    # 取得元の選択（センチネルかファイルのパス）。表示は読み込み済みの DEM/DSM に従う。
     @property
     def _dem_path(self):
         return getattr(self, "_dem_path_value", "")
@@ -1697,6 +1699,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._dem_path_value = path
         if changed:
             self._refresh_chosen_coverage()
+            self._update_preview_title()
 
     @property
     def _dsm_path(self):
@@ -1712,38 +1715,19 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     def _refresh_chosen_coverage(self):
         if getattr(self, "_dem_coverage_overlay", None) is None:
             return
-        self._read_fetched_coverage()
-        self._show_dem_dsm_coverage("dem", reread=False)
-        self._show_dem_dsm_coverage("dsm", reread=False)
-
-    # DEM・DSM を選んでいる間は、その範囲を青（DEM）・緑（DSM）で示す。選んで
-    # いないとき（起動直後・Clear の後）は、取得したファイルを次の取得で使い回す
-    # 取得元の、今のプロジェクトの出力先に残っている範囲を示す（使い回せる範囲）。
-    # 範囲はファイルから作るので、再起動・プロジェクトの切り替え・キャッシュの
-    # 整理の後もファイルの有無と合う（fetched_coverage）。
-
-    def _fetched_coverage_groups(self, which):
-        """取得元ごとの使い回せる範囲 [[(geometry, CRS)], ...]。"""
-        return getattr(self, "_fetched_groups", {}).get(which, [])
-
-    def _fetched_coverage_pieces(self, which):
-        return [piece for group in self._fetched_coverage_groups(which) for piece in group]
+        self._show_dem_dsm_coverage("dem")
+        self._show_dem_dsm_coverage("dsm")
 
     def _refresh_fetched_coverage(self):
-        """出力先のファイルから、使い回せる範囲を作り直して網目に出す。
-
-        起動・プロジェクトの切り替え・キャッシュの整理・取得の後に呼ぶ。
-        """
-        self._read_fetched_coverage()
-        self._show_dem_dsm_coverage("dem", reread=False)
-        self._show_dem_dsm_coverage("dsm", reread=False)
+        """保存済みタイルだけでは表示せず、設定中の DEM/DSM の範囲を示す。"""
+        self._refresh_chosen_coverage()
 
     def _on_application_state_changed(self, state):
         """QGIS に戻ったとき（アプリが前面になったとき）、手で消したファイルに合わせる。
 
         - 解析（番号のフォルダ・Named Export）が増えた・減ったときは、一覧を
           作り直して整理する（選んでいる解析はそのまま）。
-        - 使い回せる範囲を出力先のファイルから読み直す。
+        - 範囲表示は設定中の DEM/DSM に合わせる。
         取得・解析・書き出しの途中は、作りかけのファイルを消さないよう何もしない。
         """
         if state != Qt.ApplicationState.ApplicationActive:
@@ -1775,31 +1759,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             (archives if in_archives else numbers).append(data)
         return numbers, archives
 
-    def _read_fetched_coverage(self):
-        """使い回せる範囲を読む。選んでいる取得元があれば、その取得元だけ。"""
-        from .fetched_coverage import coverage_sources, fetched_groups
-        try:
-            out_dir = self._terrain_output_dir()
-        except Exception:  # nosec B110  出力先が作れないときは範囲を出さない
-            out_dir = ""
-        dem_source = getattr(self, "_dem_path", "") or ""
-        dsm_source = getattr(self, "_dsm_path", "") or ""
-        groups = {}
-        for which in ("dem", "dsm"):
-            sources = coverage_sources(which, dem_source, dsm_source)
-            groups[which] = (fetched_groups(out_dir, which, sources)
-                             if sources is None or sources else [])
-        self._fetched_groups = groups
-
-    def _show_dem_dsm_coverage(self, which, reread=True):
-        # DEM・DSM を読み込んでいない側は、今の選択（取得中の取得元・Clear）と
-        # その間に取得したファイルに合わせて読み直す（ファイルの範囲は覚えて
-        # いるので、読み直しは軽い）
-        if reread and getattr(self, "_dem_coverage_overlay", None) is not None:
-            current = (getattr(self, "_terrain_loader_value", None) if which == "dem"
-                       else getattr(self, "_dsm_loader_value", None))
-            if current is None:
-                self._read_fetched_coverage()
+    def _show_dem_dsm_coverage(self, which):
+        """解析用に読み込んだデータだけを範囲表示する。"""
         if which == "dem":
             loader = getattr(self, "_terrain_loader_value", None)
             overlay = getattr(self, "_dem_coverage_overlay", None)
@@ -1810,7 +1771,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             if loader is not None:
                 overlay.set_loader(loader)
             else:
-                overlay.set_groups(self._fetched_coverage_groups(which))
+                overlay.set_loader(None)
         self._sync_remote_coverage_exclusions()
         self._schedule_remote_coverage_update()
 
@@ -1829,9 +1790,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         """取得範囲の網目（黄・青・緑）をまとめて隠す／戻す。
 
         解析を見ている間（解析の完了・解析番号の選択）は隠す。戻すのは Data Area
-        ボタンか、DEM・DSM の Clear（選び直す段階に戻ったとき）。解析レイヤーの
-        ボタンを全部オフにしても戻さない。状態は保存しない（開き直すと表示される）。
+        ボタン。DEM・DSM の Clear でも隠す。解析レイヤーの
+        ボタンを全部オフにしても戻さない。状態は保存しない（DEM を復元できれば開き直したときに表示）。
         Data Area ボタンの ON/OFF は網目の表示と常にそろえる。"""
+        suppressed = bool(suppressed or self._terrain_loader is None)
         button = getattr(self, "btnDataArea", None)
         if button is not None and button.isChecked() == bool(suppressed):
             with QSignalBlocker(button):
@@ -1841,16 +1803,32 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             overlay = getattr(self, name, None)
             if overlay is not None:
                 overlay.set_suppressed(suppressed)
+        self._coverage_shown = not suppressed
+        self._update_preview_title()
+
+    def _sync_dem_ready_state(self):
+        """DEM 未設定時は、範囲の再表示と解析の開始を無効にする。"""
+        ready = self._terrain_loader is not None
+        button = getattr(self, "btnDataArea", None)
+        if button is not None:
+            button.setEnabled(ready)
+        button = getattr(self, "btnRunAnalysis", None)
+        if button is not None:
+            busy = (getattr(self, "_dem_loading", False)
+                    or getattr(self, "_dsm_loading", False)
+                    or getattr(self, "_analysis_worker", None) is not None
+                    or getattr(self, "_vs_exporting", False))
+            button.setEnabled(ready and not busy)
 
     def _sync_remote_coverage_exclusions(self):
         overlay = getattr(self, "_remote_coverage_overlay", None)
         if overlay is not None:
-            # 黄色の網目は、取得済みの範囲（選んでいる DEM・DSM と、使い回せる範囲）
+            # 黄色の網目は、選んでいる DEM・DSM の範囲
             # では出さない
             overlay.set_exclusion_loaders(
                 (getattr(self, "_terrain_loader_value", None),
                  getattr(self, "_dsm_loader_value", None)),
-                self._fetched_coverage_pieces("dem") + self._fetched_coverage_pieces("dsm"))
+                ())
 
     def __init__(self, iface, parent=None):
         super().__init__(parent)
@@ -1890,6 +1868,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._project_signals_connected = False
         self._connect_project_signals()
         self._load_settings()
+        self._restore_last_analysis_settings()
         self._restore_layer_combos_from_project()  # プロジェクト組み込み設定を優先適用
         # 起動時点で既存の解析結果を選択可能にする（呼ばないと解析番号コンボが
         # 空のままで、読込ボタンもグレーアウトしたまま = 起動直後は選択できない）
@@ -2097,7 +2076,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         left_layout = QtWidgets.QVBoxLayout(self.leftPane)
         right_layout = QtWidgets.QVBoxLayout(self.rightPane)
 
-        self.grpPreviewCanvas = QtWidgets.QGroupBox("Design Preview")
+        self.grpPreviewCanvas = QtWidgets.QGroupBox(self._PREVIEW_TITLE)
         preview_layout = QtWidgets.QVBoxLayout(self.grpPreviewCanvas)
         self.preview_canvas = QgsMapCanvas(self)
         self.preview_canvas.setCanvasColor(Qt.GlobalColor.white)
@@ -2353,6 +2332,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # ZIP を書き出したときの (DTM, DSM) のファイル。今の DTM/DSM と同じ間だけ
         # その ZIP を有効とみなす（取り直しでファイルが変わったら書き出し直し）。
         self._vs_export_sig = None
+        self._vs_export_incomplete = False  # 取れなかった Ortho のタイルがある ZIP
         self._vs_export_pending_sig = None
         self._vs_dem_codes = []   # VS LP/Grid 読込時のタイルコード（Ortho 範囲合わせ用）
         self._vs_fetch_bbox = None  # VS LP/Grid を取得したときの範囲（EPSG:6676、Ortho の年度の判定用）
@@ -2677,8 +2657,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             dm_row3.addSpacing(2)
         dm_row3.addStretch(1)
         # 取得範囲の網目（黄・青・緑）の表示。Fullscreen の下・右寄せ。
-        # 起動時は ON、解析を表示すると自動で OFF。ON に戻すのはこのボタンか、
-        # DEM・DSM の Clear（_set_coverage_suppressed がボタンの状態もそろえる）。
+        # DEM 設定時だけ有効。解析の表示・DEM/DSM の Clear で OFF。
         self.btnDataArea = QtWidgets.QPushButton("Data Area")
         self.btnDataArea.setCheckable(True)
         self.btnDataArea.setChecked(True)
@@ -2686,8 +2665,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self.btnDataArea.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.btnDataArea.setToolTip(
             "Show the data areas on the preview:\n"
-            "yellow = can be fetched, blue = fetched DEM, green = fetched DSM.\n"
-            "Turned off automatically when an analysis is shown.")
+            "yellow = published coverage, blue = selected DEM, green = selected DSM.\n"
+            "Available only when a DEM is set.\n"
+            "Turned off when an analysis is shown or DEM/DSM is cleared.")
         self.btnDataArea.toggled.connect(
             lambda checked: self._set_coverage_suppressed(not checked))
         dm_row3.addWidget(self.btnDataArea)
@@ -4629,6 +4609,50 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         legend.set_items(items, "\n".join(tips))
         self._position_preview_legend()
 
+    # ── プレビューの見出し（データの種類） ─────────────────────────
+    _PREVIEW_TITLE = "Design Preview"
+    _PREVIEW_SOURCE_MAX = 32  # 手元のファイル名が長いとき、凡例の場所を残す
+
+    def _preview_source_text(self):
+        """見出しの右に出すデータの種類。示すものが無ければ ""。
+
+        網目を出しているときは設定中の DEM、網目が無く解析結果を選んでいる
+        ときは、その解析に使った DEM（解析の params.json の記録）。レイヤーの
+        ボタンのオン・オフには依らない。"""
+        from .dem_source_names import dem_source_name
+        if getattr(self, "_coverage_shown", False) and self._terrain_loader is not None:
+            prefix, name = "DEM: ", dem_source_name(self._dem_path)
+        else:
+            japanese = QgsApplication.locale().startswith("ja")
+            prefix, name = "解析元: " if japanese else "Analysis DEM: ", ""
+            combo = getattr(self, "cmbAnalysisNumber", None)
+            key = combo.currentData() if combo is not None else None
+            if key:
+                import json
+                path = os.path.join(self._terrain_output_dir(), key, "params.json")
+                try:
+                    with open(path, encoding="utf-8") as f:
+                        name = dem_source_name(json.load(f).get("dem_path"))
+                except (OSError, ValueError, AttributeError):
+                    pass  # 記録の無い古い解析は見出しだけにする
+        if not name:
+            return ""
+        if len(name) > self._PREVIEW_SOURCE_MAX:
+            half = (self._PREVIEW_SOURCE_MAX - 1) // 2
+            name = name[:half] + "…" + name[-half:]
+        return prefix + name
+
+    def _update_preview_title(self):
+        grp = getattr(self, "grpPreviewCanvas", None)
+        if grp is None:
+            return
+        source = self._preview_source_text()
+        # & は見出しではショートカットの印になるので、二つ重ねて文字として出す
+        title = self._PREVIEW_TITLE + ("\u3000" + source.replace("&", "&&") if source else "")
+        if title != grp.title():
+            grp.setTitle(title)
+            self._position_preview_legend()
+
     def _flow_filter_state(self, base_name=None):
         if base_name == "tc":
             return getattr(self, "_filter_state_tc", "off")
@@ -5941,19 +5965,24 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._cs_map_dem_path = ""
         self._terrain_loader = None
         self._vs_dem_codes = []
+        self._vs_fetch_bbox = None
         self._partial_outside_warned = False
         self.txtDemPath.clear()
         self.txtDemPath.setToolTip("")
         self.lblDemInfo.setText(dem_info)
+        self.lblDemInfo.setToolTip("")
         self.btnBrowseDem.setText("Browse")
         self._update_resample_indicator()
         if clear_dsm:
             self._dsm_path = ""
             self._dsm_loader = None
             self._vs_dsm_codes = []
+            self._vs_las_paths = []
+            self._vs_las_urls = {}
             self.txtDsmPath.clear()
             self.txtDsmPath.setToolTip("")
             self.lblDsmInfo.setText("Not set")
+            self.lblDsmInfo.setToolTip("")
             self._update_flow_coef_state()
         self.btnBrowseDsm.setEnabled(True)
         self.btnBrowseDsm.setText("Browse" if not self._dsm_path else "Clear")
@@ -5977,8 +6006,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             # VS LP/Grid・長野砂防DEMはDEM取得に紐づくDSMを連動クリアする。
             # 長野林務部DEMはDSMなしでDSM Browseを無効化しているため状態を戻す。
             self._clear_dem_selection(clear_dsm=_clear_dsm)
-            # DEM を選び直す段階に戻ったので、隠していた取得範囲の網目を戻す
-            self._set_coverage_suppressed(False)
+            # DEM 未設定では範囲も隠し、Data Area での再表示も無効にする。
+            self._set_coverage_suppressed(True)
             return
         initial_dir = ""
         dlg = DemBrowserDialog(self.preview_canvas, initial_dir=initial_dir, parent=self)
@@ -6486,7 +6515,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             else:
                 cancel_btn.setText("Clear" if self._dem_path else "Browse")
         if self._analysis_worker is None:
-            self.btnRunAnalysis.setEnabled(not busy)
+            self.btnRunAnalysis.setEnabled(not busy and self._terrain_loader is not None)
         self._update_cs_map_export_state()
         self._update_vs_export_buttons()
 
@@ -8453,6 +8482,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._loaded_terrain_layers = {}
         self._orig_base_opacity.clear()
         self._reset_load_buttons()
+        self._clear_dem_selection(clear_dsm=True)
+        self._vs_fetch_bbox = None
+        self._vs_las_paths = []
+        self._vs_las_urls = {}
         try:
             self._refresh_preview_canvas()
         except Exception:  # nosec B110
@@ -8592,6 +8625,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                     self.preview_canvas.refresh()
 
     def _update_analysis_condition_label(self, analysis_number):
+        self._update_preview_title()  # 解析の選択が変わったときに必ず通る
         lbl = getattr(self, "lblAnalysisCondition", None)
         if lbl is None:
             return
@@ -8691,19 +8725,21 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._cancel_dem_job()
             return
         if self._dsm_path:
-            # クリア（使い回せる取得元の範囲は、出力先のファイルから示す）
+            # 設定を解除し、範囲もいったん隠す。
             self._dsm_path = ""
             self._dsm_loader = None
             self._vs_dsm_codes = []
+            self._vs_las_paths = []
+            self._vs_las_urls = {}
             self.txtDsmPath.clear()
             self.txtDsmPath.setToolTip("")
             self.lblDsmInfo.setText("Not set")
+            self.lblDsmInfo.setToolTip("")
             self.btnBrowseDsm.setText("Browse")
             self._update_flow_coef_state()
             self._reset_vs_export_state()
             self._update_vs_export_buttons()
-            # DSM を選び直す段階に戻ったので、隠していた取得範囲の網目を戻す
-            self._set_coverage_suppressed(False)
+            self._set_coverage_suppressed(True)
             return
         dlg = DemBrowserDialog(self.preview_canvas, "", self, mode="dsm")
         if dlg.exec() == QtWidgets.QDialog.DialogCode.Accepted:
@@ -8738,6 +8774,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         path = self._dsm_path
         if not path:
             self.lblDsmInfo.setText("Not set")
+            self.lblDsmInfo.setToolTip("")
             self._dsm_loader = None
             self.btnBrowseDsm.setText("Browse")
             self._update_flow_coef_state()
@@ -8798,15 +8835,45 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         """DEM/DSM 変更時に export 状態をリセットする。"""
         self._vs_export_dir = ""
         self._vs_export_sig = None
+        self._vs_export_incomplete = False
+
+    def _export_las_names(self):
+        """ZIP が参照する LAS のファイル名（LAS を持つのは VS だけ）。"""
+        if self._dem_path != DemBrowserDialog.VS_LP_GRID_SENTINEL:
+            return ()
+        return tuple(sorted(os.path.basename(p) for p in getattr(self, "_vs_las_paths", [])
+                            if os.path.isfile(p)))
+
+    def _adopt_recorded_export(self):
+        """前に今の DTM/DSM から書き出した ZIP が残っていれば、書き出し済みにする
+        （プロジェクトを開き直した後も、同じ ZIP をもう一つ作らないように）。"""
+        from .export_record import find_recorded
+        sig = self._current_export_sig()
+        try:
+            path = find_recorded(os.path.join(self._terrain_output_dir(), "zip"), *sig)
+        except OSError:
+            return
+        if path:
+            self._vs_export_dir = path
+            self._vs_export_sig = sig
+            self._vs_export_incomplete = False
+
+    def _record_export(self, ortho_missing=0):
+        from .export_record import save
+        try:
+            save(self._vs_export_dir, *self._vs_export_sig, ortho_missing=ortho_missing)
+        except OSError:  # nosec B110  記録できなくても ZIP は使える（次に中身で照合する）
+            pass
 
     def _current_export_sig(self):
-        """書き出しの条件 = 今の DTM / DSM のファイル。"""
+        """書き出しの条件 = 今の DTM / DSM のファイルと、参照する LAS。"""
         dtm = getattr(self, "_terrain_loader", None)
         dsm = getattr(self, "_dsm_loader", None)
         dtm_path = getattr(dtm, "path", None) if dtm is not None else None
         dsm_path = getattr(dsm, "path", None) if dsm is not None else None
         return (dtm_path or None,
-                dsm_path if dsm_path and os.path.isfile(dsm_path) else None)
+                dsm_path if dsm_path and os.path.isfile(dsm_path) else None,
+                self._export_las_names())
 
     def _canvas_outside_loader(self, loader):
         """現在のキャンバス範囲が loader の地理的範囲外を含む場合 True を返す。"""
@@ -8854,7 +8921,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
           エクスポート処理中    → Export off / Open off / Cancel on
           エクスポート完了      → Export off / Open on / Cancel off
                                   （Open を押しても変わらない。DTM/DSM のファイルが
-                                   変わるか ZIP が消えたら、書き出し前に戻る）
+                                   変わるか ZIP が消えたら、書き出し前に戻る。
+                                   Ortho が欠けた ZIP のときは Export も on）
         """
         import qgis.utils
         has_wodmi = any("webodm_importer" in k for k in qgis.utils.plugins)
@@ -8877,8 +8945,16 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # DSM はどのソースも任意（海外ソースは DEM と組の DSM を自動で取るので普段は入る）
         can_export = is_exportable_source and has_dem
         # 書き出した ZIP が残っていて、書き出したときから DTM/DSM が変わっていない
-        has_export = bool(self._vs_export_dir and os.path.isfile(self._vs_export_dir)
-                          and self._vs_export_sig == self._current_export_sig())
+
+        def _has_export():
+            return bool(self._vs_export_dir and os.path.isfile(self._vs_export_dir)
+                        and self._vs_export_sig == self._current_export_sig())
+
+        has_export = _has_export()
+        if (not has_export and can_export and not self._vs_exporting
+                and getattr(self, "_dem_worker", None) is None):
+            self._adopt_recorded_export()
+            has_export = _has_export()
 
         if getattr(self, "_dem_worker", None) is not None and not self._vs_exporting:
             # DEM をワーカーで取得中: 終わるまで書き出し・送信は使わない
@@ -8897,10 +8973,13 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         elif has_export:
             # 書き出し済み: 条件（DTM/DSM）が変わるまで Export は止め、Open in WODMI は
             # 何度でも押せる。ZIP が消えたら書き出し前に戻る。
-            self.btnVsExport.setEnabled(False)
+            self.btnVsExport.setEnabled(self._vs_export_incomplete and can_export)
             self.btnVsExport.setToolTip(
+                "Some orthophoto tiles are missing from the exported ZIP.\n"
+                "Export again to retry them in a new ZIP."
+                if self._vs_export_incomplete else
                 "Already exported for the current DTM/DSM.\n"
-                "Change the DEM or DSM to export again.")
+                "Change the DEM or DSM, or delete the ZIP, to export again.")
             self.btnOpenWodmi.setEnabled(True)
             self.btnOpenWodmi.setToolTip("Open webodm_importer with exported ZIP")
             self.btnVsCancel.setEnabled(False)
@@ -9012,7 +9091,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self.btnBrowseDem.setEnabled(True)
             self.btnBrowseDsm.setEnabled(getattr(self, "_vs_lock_dsm_enabled_before", True))
             if self._analysis_worker is None and self._dem_worker is None:
-                self.btnRunAnalysis.setEnabled(True)
+                self.btnRunAnalysis.setEnabled(self._terrain_loader is not None)
 
     def _on_vs_export(self):
         """設定済みDTM/DSMを使い、LP/Ortho を S3 から取得して WODMI ZIP に書き出す。
@@ -9020,10 +9099,6 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         Ortho の有無の確認と、Ortho の取得・ZIP の作成はワーカーで行う（間で
         確認の窓を出す）。この関数はすぐ戻る。
         """
-        from .vs_lp import tiles_for_extent
-        from qgis.core import (QgsCoordinateReferenceSystem,
-                               QgsCoordinateTransform, QgsProject)
-
         if "vs_export" in self._side_jobs or self._vs_exporting:
             return
 
@@ -9039,6 +9114,54 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                        and dsm_loader.path
                        and os.path.isfile(dsm_loader.path))
 
+        # ── 同じ DTM/DSM の ZIP がもうあるか（ファイルを読むのでワーカーで）──────
+        sig = self._current_export_sig()
+        zip_dir = os.path.join(self._terrain_output_dir(), "zip")
+        self._vs_exporting = True
+        self._update_vs_export_buttons()
+        self._set_vs_export_lock(True)
+        self.lblVsExportStatus.setText("Checking existing ZIPs…")
+
+        from .export_record import find_same_content
+
+        def _job(ctx):
+            return find_same_content(zip_dir, *sig, check=ctx.check)
+
+        def _finish(zip_path, cancelled, error):
+            self._end_vs_export()
+            if cancelled or error:
+                self.lblVsExportStatus.setText(error if error else "Cancelled")
+            elif not (zip_path and self._use_existing_export(zip_path, sig)):
+                self._start_vs_export(dtm_loader, dsm_loader, has_dsm)
+
+        self._start_side_job("vs_export", _job, self.lblVsExportStatus.setText,
+                             _finish, on_abort=self._end_vs_export)
+
+    def _use_existing_export(self, zip_path, sig):
+        """同じ DTM/DSM の ZIP があるとき、それを使うか尋ねる。新しく作るなら False。"""
+        Button = QtWidgets.QMessageBox.StandardButton
+        answer = QtWidgets.QMessageBox.question(
+                self, "Export for WebODM Importer",
+                "A ZIP with the same DTM/DSM already exists:\n"
+                f"{os.path.basename(zip_path)}\n\n"
+                "Use this ZIP instead of creating another one?",
+                Button.Yes | Button.No | Button.Cancel, Button.Yes)
+        if answer == Button.No:
+            return False
+        if answer != Button.Yes:
+            return True  # 何もしない（窓を閉じたときも新しい ZIP は作らない）
+        self._vs_export_dir = zip_path
+        self._vs_export_sig = sig
+        self._vs_export_incomplete = False
+        self._record_export()
+        self._update_vs_export_buttons()
+        return True
+
+    def _start_vs_export(self, dtm_loader, dsm_loader, has_dsm):
+        """書き出しを始める（同じ ZIP が無いか、新しく作ると選んだとき）。"""
+        from .vs_lp import tiles_for_extent
+        from qgis.core import (QgsCoordinateReferenceSystem,
+                               QgsCoordinateTransform, QgsProject)
         from .dem_worker import REMOTE_EXPORT_SOURCES
         if self._dem_path in REMOTE_EXPORT_SOURCES:
             self._start_remote_export(dtm_loader.path, dsm_loader.path if has_dsm else None)
@@ -9167,6 +9290,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         try:
             self._vs_export_dir = result["zip_path"]
             self._vs_export_sig = self._vs_export_pending_sig
+            missing = result.get("ortho_missing", 0)
+            self._vs_export_incomplete = bool(missing)
+            self._record_export(missing)
             if result.get("summary"):
                 QtWidgets.QMessageBox.information(
                     self, "Export for WebODM Importer",
@@ -9182,7 +9308,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 if result.get("ortho_missing"):
                     # 取れなかった Ortho のタイルは画像に穴として残るので、数を知らせる
                     message += (f"\n\nOrtho: {result['ortho_missing']} of {result['ortho_total']} tiles "
-                                "could not be downloaded (left blank in the image).")
+                                "could not be downloaded (left blank in the image). "
+                                "Export again to retry.")
                 QtWidgets.QMessageBox.information(self, "VS Export", message)
         finally:
             self._end_vs_export(tmp_dir)
@@ -10534,6 +10661,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             "release_folder_layers": _release_folder_layers,
             "project_changed": False,
         }
+        from .analysis_restore import capture
+        self._analysis_ctx["restore_settings"] = capture(
+            self, out_dir, QgsProject.instance().fileName())
         worker.stage.connect(prog.stage)
         worker.progress.connect(prog.update)
         worker.done.connect(self._on_analysis_done)
@@ -10620,7 +10750,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     def _set_analysis_running(self, running):
         for w in self._analysis_lock_widgets():
             w.setEnabled(not running)
-        self.btnRunAnalysis.setEnabled(not running)
+        self.btnRunAnalysis.setEnabled(not running and self._terrain_loader is not None)
         self.btnStopAnalysis.setEnabled(running)
 
     def _on_analysis_done(self, saved, cancelled, error, warning):
@@ -10643,7 +10773,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         tmp_folder = ctx["tmp_folder"]
         is_overwrite = ctx["is_overwrite"]
 
-        if cancelled or error:
+        if cancelled or error or ctx.get("project_changed", False):
             # 中止（プロジェクトの切り替えを含む）・エラーでは途中のデータを残さない
             shutil.rmtree(tmp_folder, ignore_errors=True)
             self.lblAnalysisStatus.setVisible(True)
@@ -10732,6 +10862,12 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         else:
                             raise
         os.rename(tmp_folder, folder)
+        # 最後に成功した実行だけを記録。Clear・終了・失敗では更新しない。
+        from .analysis_restore import save
+        try:
+            save(out_dir, ctx.get("restore_settings"), analysis_number)
+        except (OSError, ValueError) as e:
+            warning = (warning + "\n" if warning else "") + f"Could not save restore settings: {e}"
         # saved のパスを新フォルダに更新
         saved = [(label, os.path.join(folder, os.path.basename(p)), kind)
                  for label, p, kind in saved]
@@ -10901,29 +11037,36 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
 
     _SK = "ForestryOperationsLite"  # QSettings グループキー
 
+    def _restore_last_analysis_settings(self):
+        """最後に成功した解析をプロジェクトごとに復元（終了時の Clear は無視）。"""
+        from .analysis_restore import restore
+        self._clear_dem_selection(clear_dsm=True)
+        self._vs_fetch_bbox = None
+        self._vs_las_paths = []
+        self._vs_las_urls = {}
+        self._set_coverage_suppressed(False)
+        project_path = QgsProject.instance().fileName()
+        if project_path:
+            restore(self, self._terrain_output_dir(), project_path)
+
     def _on_project_read(self):
         """プロジェクトを開いた後にレイヤーコンボを再構築し、保存済み選択を復元する。"""
         self._refresh_layer_combos()
         self._load_settings()                          # QSettings フォールバック
+        self._restore_last_analysis_settings()
         self._restore_layer_combos_from_project()      # プロジェクト設定を優先
         self._refresh_analysis_combo(select_latest=False)
         self._update_out_dir_label()
         self.apply_layer_display()
 
     def _save_settings(self):
-        """地形ソース・レイヤー設定・解析パラメータを QSettings に保存する。"""
+        """レイヤー設定・解析パラメータを QSettings に保存する。"""
         s = QSettings()
         s.beginGroup(self._SK)
 
-        # ── 地表データ ──
-        # VS Shizuoka・長野県(砂防課/林務部)ソースはいずれもセッション固有
-        # （S3/HTTP Range取得、キャンバス範囲に紐づく）のため保存しない。
-        # 保存してしまうと、_tile_labels（GSI/Terrarium用）のような復元用の
-        # 特別扱いが無いためsentinel文字列がそのまま実ファイルパス扱いされ、
-        # 次回起動時にエラーになる（2026-09-23、長野DEM/DSMで発生確認）。
-        _session_only = DemBrowserDialog.SESSION_ONLY_SENTINELS
-        s.setValue("dem_path", "" if self._dem_path in _session_only else self._dem_path)
-        s.setValue("dsm_path", "" if self._dsm_path in _session_only else self._dsm_path)
+        # DEM/DSM の復元記録は解析成功時だけ更新する。
+        s.remove("dem_path")
+        s.remove("dsm_path")
         s.setValue("flow_buffer_state", self._flow_buffer_state)
         s.setValue("flow_buffer_state_tc", self._flow_buffer_state_tc)
 
@@ -11114,47 +11257,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 if idx >= 0:
                     combo.setCurrentIndex(idx)
 
-        # ── 地表データ ──
-        # SESSION_ONLY_SENTINELS はそもそも_save_settingsで保存されないが、
-        # このガード導入前(2026-09-23より前)に保存された残骸が残っている場合に
-        # 実ファイルパス扱いしてエラーにしないよう、念のため無視する。
-        path = s.value("dem_path", "")
-        if path in DemBrowserDialog.SESSION_ONLY_SENTINELS:
-            path = ""
-            s.setValue("dem_path", "")
-        if path:
-            _tile_labels = {
-                DemBrowserDialog.GSI_DEM1A_SENTINEL:       ("GSI DEM1A (1m)",    "Fetch DEM1A 1m tiles for canvas extent"),
-                DemBrowserDialog.GSI_DEM5A_SENTINEL:       ("GSI DEM5A (5m)",    "Fetch DEM5A 5m tiles for canvas extent"),
-                DemBrowserDialog.GSI_DEM10B_SENTINEL:      ("GSI DEM10B (10m)",  "Fetch DEM10B 10m tiles for canvas extent"),
-                DemBrowserDialog.TERRARIUM_FINE_SENTINEL:     ("Terrarium (~2m)",  "Fetch Terrarium ~2m tiles for canvas extent"),
-                DemBrowserDialog.TERRARIUM_STANDARD_SENTINEL: ("Terrarium (~5m)",  "Fetch Terrarium ~5m tiles for canvas extent"),
-                DemBrowserDialog.TERRARIUM_WIDE_SENTINEL:     ("Terrarium (~10m)", "Fetch Terrarium ~10m tiles for canvas extent"),
-            }
-            if path in _tile_labels:
-                # タイルセンチネルの場合: 表示ラベルを復元し、タイル取得は解析時に実行
-                display, tooltip = _tile_labels[path]
-                self._dem_path = path
-                self.txtDemPath.setText(display)
-                self.txtDemPath.setToolTip(f"Elevation tile ({tooltip})")
-                self.btnBrowseDem.setText("Clear")
-                self.lblDemInfo.setText("Extent will be fetched at analysis time")
-            else:
-                self._dem_path = path
-                self._dem_actual_path = path
-                self._cs_map_dem_path = path
-                self.txtDemPath.setText(os.path.basename(path))
-                self.txtDemPath.setToolTip(path)
-                self._load_dem_info()
-        dsm_path = s.value("dsm_path", "")
-        if dsm_path in DemBrowserDialog.SESSION_ONLY_SENTINELS:
-            dsm_path = ""
-            s.setValue("dsm_path", "")
-        if dsm_path:
-            self._dsm_path = dsm_path
-            self.txtDsmPath.setText(os.path.basename(dsm_path))
-            self.txtDsmPath.setToolTip(dsm_path)
-            self._load_dsm_info()
+        # DEM/DSM は終了時の共通設定ではなく、プロジェクトの成功記録から復元する。
         _fb = s.value("flow_buffer_state", "off")
         if _fb in ("off", "weak", "strong"):
             self._flow_buffer_state = _fb

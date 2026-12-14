@@ -13,16 +13,18 @@ done を受けた dockwidget 側（メインスレッド）。
 """
 
 import datetime
+import json
 import os
 import shutil
 import string
+import tempfile
 import traceback
 
 import numpy as np
 from qgis.PyQt.QtCore import QThread, pyqtSignal
 from qgis.core import Qgis, QgsMessageLog
 
-from .cache_layout import record_fetch
+from .cache_layout import MERGE_RECORD_SUFFIX, record_fetch
 
 
 class DemFetchCancelled(Exception):
@@ -288,7 +290,8 @@ def fetch_vs_grid(ctx, codes, out_dir, bbox=None, merged_dir=None, protect=()):
     ctx.report("Processing…")
     tif_paths = [t for _y, t in reversed(layers)]  # 古い順（後に並べた新しい年度が上）
     tif_path = _merged_dem(tif_paths, merged_dir, "vs_grid",
-                           lambda dst: merge_tifs(tif_paths, dst, src_nodata=-9999.0))
+                           lambda dst: merge_tifs(tif_paths, dst, src_nodata=-9999.0),
+                           report=ctx.report)
     record_fetch(out_dir, tif_paths, protect)
 
     dem_loader = DEMLoader()
@@ -297,16 +300,53 @@ def fetch_vs_grid(ctx, codes, out_dir, bbox=None, merged_dir=None, protect=()):
             "missing_ratio": float(need.mean())}
 
 
-def _merged_dem(tif_paths, merged_dir, prefix, merge):
-    """解析に使う DEM を merged_dir に1枚作る。タイル1枚でも写しを作り、
-    使い回すタイル（tiles/）と解析に使う DEM（analysis_dem/）を分ける。"""
-    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+def _file_revision(path):
+    """同名ファイルの更新・置換も区別する（大きなタイルを読み直さない）。"""
+    stat = os.stat(path)
+    return [os.path.abspath(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+
+
+def _merged_dem(tif_paths, merged_dir, prefix, merge, report=None):
+    """同じ元タイル・重ね順の解析用 DEM が残っていれば再利用する。
+
+    年度・図郭の解決は呼び出し側で毎回行う。ここでは結合（1枚ならコピー）
+    だけを省略するので、年度情報・欠測情報・DSM/Ortho の処理は変わらない。
+    元タイルと解析用 DEM は別ファイルのまま保持する。
+    """
+    # 結合方法を変更したら version も変更する。prefix は取得元を区別する。
+    recipe = {"version": 1, "source": prefix,
+              "inputs": [_file_revision(path) for path in tif_paths]}
     os.makedirs(merged_dir, exist_ok=True)
-    tif_path = os.path.join(merged_dir, f"{prefix}_{ts}.tif")
+    for name in sorted(os.listdir(merged_dir)):
+        if not (name.startswith(prefix + "_") and name.endswith(".tif")):
+            continue
+        path = os.path.join(merged_dir, name)
+        try:
+            with open(path + MERGE_RECORD_SUFFIX, encoding="utf-8") as f:
+                record = json.load(f)
+            if (not isinstance(record, dict) or record.get("recipe") != recipe
+                    or record.get("output") != _file_revision(path)):
+                continue
+        except (OSError, ValueError):
+            continue  # 旧版・途中の記録・変更されたファイルは再利用しない
+        if report is not None:
+            report("Using previously prepared DEM...")
+        return path
+
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    # 同じ秒に取り直しても、別の解析が参照するファイルを上書きしない。
+    fd, tif_path = tempfile.mkstemp(prefix=f"{prefix}_{ts}_", suffix=".tif", dir=merged_dir)
+    os.close(fd)
     if len(tif_paths) == 1:
         shutil.copyfile(tif_paths[0], tif_path)
     else:
         merge(tif_path)
+    # GeoTIFF 自体は変更しない。WebODM ZIP にこの管理用の記録は含めない。
+    try:
+        with open(tif_path + MERGE_RECORD_SUFFIX, "w", encoding="utf-8") as f:
+            json.dump({"recipe": recipe, "output": _file_revision(tif_path)}, f)
+    except OSError:  # nosec B110  再利用記録の保存失敗は DEM の利用を妨げない
+        pass  # 記録できなくても DEM は使える（次回の再利用だけを行わない）
     return tif_path
 
 
@@ -398,11 +438,13 @@ def fetch_vs_dsm(ctx, codes, out_dir, bbox=None):
     ctx.check()
 
     # 今回使用しない古い LAS・DSM TIF を削除
+    from .analysis_restore import referenced_paths
+    protected = referenced_paths(os.path.dirname(out_dir))
     current_las = {os.path.normpath(p) for p in las_paths}
     current_dsm = {os.path.normpath(p) for p in dsm_tifs}
     for fname in os.listdir(out_dir):
         fpath = os.path.normpath(os.path.join(out_dir, fname))
-        if not os.path.isfile(fpath):
+        if not os.path.isfile(fpath) or fpath in protected:
             continue
         ext = os.path.splitext(fname)[1].lower()
         if ext == ".las" and fpath not in current_las:
@@ -482,7 +524,7 @@ def fetch_nagano_tiles(ctx, codes, out_dir, download, merged_prefix, merged_dir=
 
     ctx.report("Processing…")
     tif_path = _merged_dem(tif_paths, merged_dir, merged_prefix,
-                           lambda dst: merge_tifs(tif_paths, dst))
+                           lambda dst: merge_tifs(tif_paths, dst), report=ctx.report)
     record_fetch(out_dir, tif_paths, protect)
 
     dem_loader = DEMLoader()
@@ -763,15 +805,9 @@ def cs_map_save(ctx, rgba, dem, export_dir, name, tags):
 
 
 def _next_wodmi_zip_path(zip_dir):
-    """WODMI 用 ZIP の書き出し先（FOL_YYYYMMDD[_n]-all.zip）を決める。(path, name)"""
-    os.makedirs(zip_dir, exist_ok=True)
-    today = datetime.datetime.now().strftime("%Y%m%d")
-    prefix = f"FOL_{today}"
-    existing = [f for f in os.listdir(zip_dir)
-                if f.startswith(prefix) and f.endswith("-all.zip")]
-    seq = len(existing) + 1
-    zip_name = f"{prefix}-all.zip" if seq == 1 else f"{prefix}_{seq}-all.zip"
-    return os.path.join(zip_dir, zip_name), zip_name
+    """WODMI 用 ZIP の書き出し先（FOL_YYYYMMDD[_n]-all.zip）を新しく作る。(path, name)"""
+    from .export_record import reserve_zip_path
+    return reserve_zip_path(zip_dir, datetime.datetime.now().strftime("%Y%m%d"))
 
 
 # 点群を使わないソースの README_LAS_LINKS.txt

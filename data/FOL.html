@@ -615,7 +615,7 @@ to the named layers and retained. No second export is needed. A Named Export alw
 
 <ul>
   <li><strong>Requirements:</strong> <code>webodm_importer</code> is installed, and the DEM source is VS LP/Grid (Shizuoka), AHN4 DTM (Netherlands), IGN LiDAR HD MNT (France) or LINZ DEM (New Zealand). The DSM is optional for every source and is included when DSM Data is set.</li>
-  <li><strong>Export</strong> is enabled once the requirements are met, and greyed out while the exported ZIP is still valid. <strong>Open in WODMI</strong> is enabled once a ZIP has been exported and stays enabled until the DTM or DSM changes (a new selection, Clear, or a re-fetch) or the ZIP is deleted. <strong>Cancel</strong> stops an export in progress.</li>
+  <li><strong>Export</strong> is enabled once the requirements are met, and greyed out while the exported ZIP is still valid, including after the project is reopened. If some orthophoto tiles could not be downloaded, it stays enabled so the export can be retried. If a ZIP with the same DTM/DSM already exists (for example after the same area was fetched again), Export asks whether to use it instead of creating another one. <strong>Open in WODMI</strong> is enabled once a ZIP has been exported and stays enabled until the DTM or DSM changes (a new selection, Clear, or a re-fetch) or the ZIP is deleted. <strong>Cancel</strong> stops an export in progress.</li>
 </ul>
 
 <table>
@@ -733,6 +733,10 @@ longer needed automatically.</p>
 <p><strong>Open folder</strong> (next to Data Area) opens this folder. It is enabled
 once the project has been saved.</p>
 
+<h3>Last successful analysis</h3>
+<p>Opening a saved project restores its last successful DEM, DSM and analysis settings. Clear, closing, failure and cancellation do not overwrite this record. The record is created after the first successful run with this feature installed; missing files are left unset without downloading them.</p>
+<p>Data Area is available only when a DEM is configured. Blue and green show the configured DEM and DSM. Clear hides the ranges; clearing the DEM also disables Data Area and analysis until a DEM is configured again.</p>
+<p><code>last_analysis/</code> stores the settings per project. The last successful DEM, DSM and VS LAS references are retained for restoration even if the analysis folder is deleted. Copy the project and its data folder together when moving to another PC.</p>
 <h3>Folders and when their data is deleted</h3>
 <table>
   <tr><th></th><th>Folder</th><th>Contents</th><th></th></tr>
@@ -740,8 +744,8 @@ once the project has been saved.</p>
       <td>Analysis data (runs and Named Exports)</td>
       <td>Delete them manually when no longer needed.</td></tr>
   <tr><td>B</td><td><code>analysis_dem/</code></td>
-      <td>The merged DEM/DSM used for analysis.</td>
-      <td>Deleted when the analysis data (A) is deleted.</td></tr>
+      <td>The merged DEM/DSM used for analysis. VS and Nagano DEMs are reused when the same source tiles and stacking order are selected and the files remain unchanged.</td>
+      <td>Deleted when no longer used by analysis data (A) or the last successful settings.</td></tr>
   <tr><td>C</td><td><code>tiles/</code></td>
       <td>Fetched DEM and similar data, kept temporarily.</td>
       <td>Each fetch deletes data older than the previous fetch.</td></tr>
@@ -763,11 +767,10 @@ in progress.</p>
 <h3>Deleting data manually</h3>
 <ul>
   <li><strong>Analysis data:</strong> delete run folders you no longer need in the file manager.
-      The fetched data that only they used is then deleted automatically.</li>
+      Fetched data is then deleted automatically, except for inputs retained for the last successful settings.</li>
   <li><strong>Fetched data:</strong> it can be deleted at any time. The next fetch downloads it
       again.</li>
-  <li>When you return to QGIS, the analysis list and the reusable range in Design Preview
-      (blue = DEM, green = DSM) are read again from the folder.</li>
+  <li>When you return to QGIS, the analysis list is read again from the folder.</li>
 </ul>
 <div class="note">
   Folders from earlier versions (<code>dem/</code>, <code>vs_lp_grid/</code>,
@@ -1205,7 +1208,7 @@ QGISスタイルは隣接する<code>.qml</code>へ保存し、有効なFlow Buf
 
 <ul>
   <li><strong>使用条件:</strong> <code>webodm_importer</code> がインストールされていて、DEM ソースが VS LP/Grid（静岡）・AHN4 DTM（オランダ）・IGN LiDAR HD MNT（フランス）・LINZ DEM（ニュージーランド）のいずれかであること。DSM はどのソースでも任意で、DSM Data がセットされていれば含めます。</li>
-  <li><strong>Export</strong> は条件が揃うと押せるようになり、書き出したZIPが有効な間はグレーになります。<strong>Open in WODMI</strong> はZIPを書き出すと押せるようになり、DTM・DSM が変わる（選び直し・Clear・取り直し）か、ZIPが削除されるまで押せるままです。<strong>Cancel</strong> で書き出しを中止します。</li>
+  <li><strong>Export</strong> は条件が揃うと押せるようになり、書き出したZIPが有効な間はグレーになります（プロジェクトを開き直した後も同じ）。取得できなかったオルソのタイルがあるときは、やり直せるように押せるままです。同じ DTM・DSM のZIPがすでにあるとき（同じ範囲を取り直した後など）は、Export を押すと、新しく作らずにそのZIPを使うか確認します。<strong>Open in WODMI</strong> はZIPを書き出すと押せるようになり、DTM・DSM が変わる（選び直し・Clear・取り直し）か、ZIPが削除されるまで押せるままです。<strong>Cancel</strong> で書き出しを中止します。</li>
 </ul>
 
 <table>
@@ -1283,6 +1286,10 @@ WebODM の DTM/DSM アセットを Forestry Operations Lite の DEM/DSM ブラ�
 <p>Data Area の右の <strong>Open folder</strong>
 でこのフォルダを開けます（プロジェクトを保存すると押せます）。</p>
 
+<h3>最後に成功した解析の復元</h3>
+<p>保存したプロジェクトを開くと、最後に成功した解析の DEM・DSM と解析設定を復元します。Clear・終了・失敗・中止では記録を上書きしません。記録はこの機能を導入した後の最初の解析成功時に作られます。ファイルがない場合は未設定とし、自動では取得しません。</p>
+<p>Data Area は DEM 設定済みのときだけ使えます。青・緑は設定中の DEM・DSM の範囲です。Clear で範囲表示を消し、DEM を Clear した場合は再設定するまで Data Area と解析を無効にします。</p>
+<p><code>last_analysis/</code> にプロジェクトごとの設定を記録します。最後に成功した解析の DEM・DSM と VS の LAS 参照先は、解析フォルダを削除しても復元用に保持します。別 PC へ移す場合はプロジェクトとデータフォルダをまとめてコピーしてください。</p>
 <h3>フォルダと削除されるとき</h3>
 <table>
   <tr><th></th><th>フォルダ</th><th>中身</th><th></th></tr>
@@ -1290,8 +1297,8 @@ WebODM の DTM/DSM アセットを Forestry Operations Lite の DEM/DSM ブラ�
       <td>解析データ（解析番号・Named Exports）</td>
       <td>要らなくなったら手動で削除します。</td></tr>
   <tr><td>B</td><td><code>analysis_dem/</code></td>
-      <td>解析に使う結合した DEM・DSM。</td>
-      <td>（A）解析データを削除すると削除されます。</td></tr>
+      <td>解析に使う結合した DEM・DSM。VS・長野の DEM は、同じ元タイル・重ね順でファイルが変更されずに残っていれば再利用します。</td>
+      <td>（A）解析データと最後の成功時の設定のどちらからも使われなくなると削除されます。</td></tr>
   <tr><td>C</td><td><code>tiles/</code></td>
       <td>一時的に保存している取得したDEM等</td>
       <td>取得するたびに、前回の取得分より古いものが削除されます。</td></tr>
@@ -1311,9 +1318,9 @@ WebODM の DTM/DSM アセットを Forestry Operations Lite の DEM/DSM ブラ�
 <h3>手動で削除するとき</h3>
 <ul>
   <li><strong>解析データ:</strong> 要らなくなった解析番号のフォルダはファイルマネージャーで削除してください。
-      その解析だけが使っていた取得データは、その後、自動で削除されます。</li>
+      最後の成功時の設定で保持する分を除き、その解析だけが使っていた取得データは、その後、自動で削除されます。</li>
   <li><strong>取得データ:</strong> いつ削除しても構いません。次の取得で取り直します。</li>
-  <li>QGIS に戻ると、解析番号の一覧と Design Preview の使い回せる範囲（青＝DEM、緑＝DSM）をフォルダから読み直します。</li>
+  <li>QGIS に戻ると、解析番号の一覧をフォルダから読み直します。</li>
 </ul>
 <div class="note">
   前の版のフォルダ（<code>dem/</code>、<code>vs_lp_grid/</code>、<code>nagano_*/</code>、<code>remote_dem/</code>）は

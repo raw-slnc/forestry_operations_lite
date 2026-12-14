@@ -98,7 +98,8 @@ The **Export for WebODM Importer** section packages the loaded terrain data into
 - DSM is optional for every source (it is included when DSM Data is set)
 
 **Buttons:**
-- **Export** is enabled once the requirements are met, and greyed out while the exported ZIP is still valid
+- **Export** is enabled once the requirements are met, and greyed out while the exported ZIP is still valid, including after the project is reopened. If some orthophoto tiles could not be downloaded, it stays enabled so the export can be retried
+- If a ZIP with the same DTM/DSM already exists (for example after the same area was fetched again), **Export** asks whether to use it instead of creating another one
 - **Open in WODMI** is enabled once a ZIP has been exported and stays enabled until the DTM or DSM changes (a new selection, Clear, or a re-fetch) or the ZIP is deleted
 - **Cancel** stops an export in progress
 
@@ -138,12 +139,12 @@ Use the **Open in WODMI** button to open the exported ZIP directly in the WebODM
 ### Shizuoka and Nagano
 
 - VS LP/Grid is listed in the DEM browser only when Design Preview overlaps Shizuoka Prefecture. This check uses a modified version of ["National Land Numerical Information (Administrative Area Data)", 2025 edition](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html) (MLIT, CC BY 4.0).
-- The Nagano Sabo and Forestry Dept. DEMs are listed only when Design Preview overlaps their published tiles, and before fetching their published tiles are shown in yellow. Because the two kinds overlap, each is drawn as single diagonal lines (Sabo rising to the right, Forestry Dept. falling to the right); where both are published the lines cross. The coverage was made from the entries of every published ZIP on 2026-11-30. It is a tile-level guide; a tile can still be NoData in part.
+- The Nagano Sabo and Forestry Dept. DEMs are listed only when Design Preview overlaps their published tiles, and their published tiles are shown in yellow while a DEM is configured. Because the two kinds overlap, each is drawn as single diagonal lines (Sabo rising to the right, Forestry Dept. falling to the right); where both are published the lines cross. The coverage was made from the entries of every published ZIP on 2026-11-30. It is a tile-level guide; a tile can still be NoData in part.
 
 ### Open data sources outside Japan
 
 - The Netherlands, France and New Zealand sources are listed in the DEM / DSM browser only when the Design Preview overlaps that country.
-- Before fetching, a yellow mesh in Design Preview shows the published coverage of the Netherlands, France or New Zealand source. It is a tile-level guide; individual cells can still be NoData. After fetching, the actual DEM footprint is shown in blue and the DSM footprint in green, replacing yellow inside the fetched area.
+- With a DEM configured, a yellow mesh in Design Preview shows the published coverage of the Netherlands, France or New Zealand source. It is a tile-level guide; individual cells can still be NoData. After fetching, the actual DEM footprint is shown in blue and the DSM footprint in green, replacing yellow inside the fetched area.
 - The DEM is fetched for the current Design Preview extent. For the Netherlands and France, the matching DSM (same survey) is then fetched automatically for the DEM extent. The DSM row can still be cancelled, cleared and fetched again on its own, and a DSM chosen later is also fetched for the DEM extent, so moving the map does not shift it.
 - Clearing the DEM also clears the matching DSM.
 - Fetched files are kept in `analysis_dem/netherlands/`, `france/` and `new_zealand/`. When a file fetched earlier from the same source already covers the needed extent, it is used without downloading again. Fetched data is deleted automatically; see Output Folder Structure.
@@ -152,9 +153,15 @@ Use the **Open in WODMI** button to open the exported ZIP directly in the WebODM
 
 ### Coverage meshes in Design Preview
 
-- Yellow: before fetching, the published tiles of the Nagano and overseas sources. Blue: the fetched DEM. Green: the fetched DSM.
-- The **Data Area** button (below Fullscreen, on the right) shows or hides all meshes. It is on when the plugin opens. When an analysis is shown (after a run, or when a run or Named Export is selected), it turns off by itself. Turn it on again with the button, or by clearing the DEM or DSM in the Terrain Data tab; turning the analysis layers off does not bring the meshes back.
-- While no DEM or DSM is selected (when the plugin opens, or after Clear), blue/green show the area that can be reused without downloading again: the files of the sources whose fetched data is reused (VS, Nagano, the Netherlands, France, New Zealand) that remain in the current project's output folder. Once a source is chosen, only that source's area is shown (with its paired DSM on the DSM side); GSI, Terrarium and local files have none, so nothing from other sources is shown for them. The area is read from the files, so it also appears after restarting QGIS or reloading the plugin, follows the project that is open, and is deleted along with the files when they are deleted. VS and Nagano reuse each tile, so the area is the tiles kept. The Netherlands, France and New Zealand reuse an earlier file only when it covers the whole Design Preview extent; if the extent goes beyond it, the whole extent is fetched again. Fetched data is deleted automatically; see Output Folder Structure. GSI tiles and Terrarium are fetched afresh each time, and local files are not fetched, so they are not shown.
+- Blue shows the currently configured DEM and green the configured DSM. Yellow is a guide to published coverage outside these areas.
+- **Data Area** (below Fullscreen, on the right) is available only while a DEM is configured. Cached files alone do not display a range or enable analysis.
+- **Clear** hides the meshes. Clearing the DEM also disables Data Area and analysis until a DEM is configured again. Showing an analysis also hides the meshes; Data Area can show them again while the DEM remains configured.
+
+### Restoring the last analysis
+
+Opening a saved project restores the DEM, DSM and analysis settings from its last successful run. Clear, closing the plugin, failed runs and cancelled runs do not replace that record. The terrain information shows which run was restored. Missing or unreadable files remain unset; they are not downloaded automatically.
+
+The record is created after the first successful analysis with this feature installed. Existing runs without this record are not restored automatically. Files inside the project folder use relative paths, so copy the project and its data folder together when moving to another PC. The latest successful inputs are retained for restoration even when their analysis folder is deleted.
 
 ### Re-fetching before analysis
 
@@ -215,11 +222,13 @@ If the QGIS project has not been saved, `~/.qgis/forestry_operations_lite/` is u
 ```
 forestry_operations_lite/
 │
-├── analysis_dem/                 # DEM / DSM used by analyses (one merged file per fetch)
-│   │                             #   deleted when the analysis data is deleted
+├── last_analysis/                # Last successful settings, one record per project
+│
+├── analysis_dem/                 # DEM / DSM used by analyses (VS / Nagano DEMs reuse matching inputs)
+│   │                             #   deleted when unused; last successful inputs are retained
 │   ├── gsi/                      # GSI (gsi_dem5a_YYYYMMDD_HHMMSS_utm53.tif ← reprojected to UTM)
 │   ├── terrarium/                # Terrarium
-│   ├── vs/                       # VS LP/Grid (vs_grid_YYYYMMDD_HHMMSS.tif) — Shizuoka only
+│   ├── vs/                       # VS LP/Grid (vs_grid_YYYYMMDD_HHMMSS_….tif) — Shizuoka only
 │   ├── nagano/                   # Nagano DEM (nagano_sabo_/nagano_rinmu_…) and DSM (nagano_dsm_…)
 │   ├── netherlands/              # AHN4 (ahn_dtm_… / ahn_dsm_…)
 │   ├── france/                   # IGN LiDAR HD (ign_lidarhd_mnt_… / ign_lidarhd_mns_…)
@@ -389,7 +398,8 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 - DSM はどのソースでも任意（DSM Data がセットされていれば含める）
 
 **ボタン：**
-- **Export** は条件が揃うと押せるようになり、書き出したZIPが有効な間はグレーになる
+- **Export** は条件が揃うと押せるようになり、書き出したZIPが有効な間はグレーになる（プロジェクトを開き直した後も同じ）。取得できなかったオルソのタイルがあるときは、やり直せるように押せるまま
+- 同じ DTM・DSM のZIPがすでにあるとき（同じ範囲を取り直した後など）は、**Export** を押すと、新しく作らずにそのZIPを使うか確認する
 - **Open in WODMI** はZIPを書き出すと押せるようになり、DTM・DSM が変わる（選び直し・Clear・取り直し）か、ZIPが削除されるまで押せるまま
 - **Cancel** で書き出しを中止
 
@@ -429,12 +439,12 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 ### 静岡県・長野県
 
 - VS LP/Grid は、Design Preview が静岡県に掛かっているときだけ DEM ブラウザに表示されます。この判定には、[「国土数値情報（行政区域データ）」2025年版](https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-N03-2025.html)（国土交通省、CC BY 4.0）を加工して利用しています。
-- 長野県の砂防課・林務部 DEM は、Design Preview が公開タイルに掛かっているときだけ表示され、取得前は公開タイルを黄色で示します。2種類が重なるので、それぞれ一方向の斜線で描きます（砂防課は右上がり、林務部は右下がり）。両方が公開されている所は斜線が交わります。この範囲は 2026-11-30 に公開 ZIP の中身を全件読んで作ったものです。タイル単位の目安で、タイルの一部が NoData の場合があります。
+- 長野県の砂防課・林務部 DEM は、Design Preview が公開タイルに掛かっているときだけ表示され、DEM 設定済みのときは公開タイルを黄色で示します。2種類が重なるので、それぞれ一方向の斜線で描きます（砂防課は右上がり、林務部は右下がり）。両方が公開されている所は斜線が交わります。この範囲は 2026-11-30 に公開 ZIP の中身を全件読んで作ったものです。タイル単位の目安で、タイルの一部が NoData の場合があります。
 
 ### 日本以外のオープンデータ
 
 - オランダ・フランス・ニュージーランドのソースは、Design Preview がその国に掛かっているときだけ DEM / DSM ブラウザに表示されます。
-- 取得前は、オランダ・フランス・ニュージーランドの公開範囲を Design Preview に黄色の網目で表示します。これはタイル単位の目安で、タイル内に NoData が残る場合があります。取得後は、実際に取得した DEM 範囲を青、DSM 範囲を緑で表示し、取得済み部分の黄色と切り替わります。
+- DEM 設定済みのときは、オランダ・フランス・ニュージーランドの公開範囲を Design Preview に黄色の網目で表示します。これはタイル単位の目安で、タイル内に NoData が残る場合があります。取得後は、実際に取得した DEM 範囲を青、DSM 範囲を緑で表示し、取得済み部分の黄色と切り替わります。
 - DEM は現在の Design Preview の範囲で取得します。オランダ・フランスでは、続けて同じ測量の DSM を DEM の範囲で自動取得します。DSM 行は単独で中止・Clear・再取得でき、あとから選んだ DSM も DEM の範囲で取得するため、地図を動かしてもずれません。
 - DEM を Clear すると、組の DSM もクリアします。
 - 取得したファイルは `analysis_dem/` の `netherlands/`・`france/`・`new_zealand/` に残し、同じソースで前に取得したファイルが必要な範囲を覆っていれば、ダウンロードせずにそれを使います。取得データは自動で削除されます（出力フォルダ構造を参照）。
@@ -443,9 +453,15 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 
 ### Design Preview の網目
 
-- 黄色は取得前の、長野県・日本以外のソースの公開タイルです。青は取得した DEM、緑は取得した DSM の範囲です。
-- 網目の表示は **Data Area** ボタン（Fullscreen の下、右寄せ）で切り替えます。開いたときは ON です。解析を表示すると（解析の完了後、または解析番号・Named Export を選んだとき）自動で OFF になります。ON に戻すのは、このボタンか、Terrain Data タブで DEM か DSM を Clear したときです。解析レイヤーのボタンをオフにしても戻りません。
-- DEM・DSM を選んでいないとき（開いたとき・Clear の後）は、ダウンロードし直さずに使える範囲を青・緑で示します。取得したファイルを使い回すソース（VS・長野県・オランダ・フランス・ニュージーランド）のうち、今のプロジェクトの出力先に残っているファイルの範囲です。取得元を選ぶと、その取得元の範囲だけを示します（DSM 側は組になる DSM）。国土地理院タイル・Terrarium・ローカルファイルを選んだときは、ほかの取得元の範囲は示しません。ファイルから作るので、QGIS の再起動やプラグインのリロードの後も表示され、開いているプロジェクトに合わせて変わり、ファイルが削除されれば合わせて削除されます。VS と長野県はタイルごとに使い回すので、残っているタイルの範囲です。オランダ・フランス・ニュージーランドは、前のファイルが Design Preview の範囲を丸ごと含むときだけ使い回し、少しでもはみ出すと範囲全体を取り直します。取得データは自動で削除されます（出力フォルダ構造を参照）。国土地理院タイルと Terrarium は毎回取り直し、ローカルファイルは取得ではないので示しません。
+- 青は現在設定されている DEM、緑は設定されている DSM の範囲です。黄色はその外側の公開データ範囲の目安です。
+- **Data Area**（Fullscreen の下、右寄せ）は DEM 設定済みのときだけ使えます。保存済みファイルがあるだけでは範囲を表示せず、解析も有効にしません。
+- **Clear** で範囲表示を消します。DEM を Clear すると、DEM を設定し直すまで Data Area と解析は無効になります。解析結果を表示したときも範囲を隠しますが、DEM 設定済みなら Data Area で再表示できます。
+
+### 前回の解析設定の復元
+
+保存したプロジェクトを開くと、そのプロジェクトで最後に成功した解析の DEM・DSM と解析設定を復元します。Clear・終了・解析の失敗や中止では、この記録を上書きしません。地形情報欄には復元元の解析番号を表示します。ファイルが見つからない場合や読み込めない場合は未設定とし、自動では取得しません。
+
+復元記録は、この機能を導入した後の最初の解析成功時に作られます。記録のない従来の解析からは自動復元しません。プロジェクトフォルダ内のファイルは相対パスで記録するため、別 PC へ移す場合はプロジェクトとデータフォルダをまとめてコピーしてください。最後の成功時に使ったデータは、解析フォルダを削除しても復元用に保持します。
 
 ### 解析前の再取得
 
@@ -506,11 +522,13 @@ QGISプロジェクトが未保存の場合は `~/.qgis/forestry_operations_lite
 ```
 forestry_operations_lite/
 │
-├── analysis_dem/                 # 解析に使う DEM / DSM（取得1回ごとに合わせた1枚）
-│   │                             #   解析データを削除すると削除される
+├── last_analysis/                # 最後に成功した解析の設定（プロジェクトごと）
+│
+├── analysis_dem/                 # 解析に使う DEM / DSM（VS・長野DEMは同じ元タイルなら再利用）
+│   │                             #   不要になれば削除（最後の成功時の入力は保持）
 │   ├── gsi/                      # 国土地理院（gsi_dem5a_YYYYMMDD_HHMMSS_utm53.tif ← UTMに再投影済み）
 │   ├── terrarium/                # Terrarium
-│   ├── vs/                       # VS LP/Grid（vs_grid_YYYYMMDD_HHMMSS.tif、静岡限定）
+│   ├── vs/                       # VS LP/Grid（vs_grid_YYYYMMDD_HHMMSS_….tif、静岡限定）
 │   ├── nagano/                   # 長野の DEM（nagano_sabo_／nagano_rinmu_…）と DSM（nagano_dsm_…）
 │   ├── netherlands/              # AHN4（ahn_dtm_…／ahn_dsm_…）
 │   ├── france/                   # IGN LiDAR HD（ign_lidarhd_mnt_…／ign_lidarhd_mns_…）
