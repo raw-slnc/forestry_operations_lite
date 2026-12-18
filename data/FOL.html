@@ -227,6 +227,12 @@ missing, close QGIS and run in Command Prompt from your QGIS install's <code>bin
 <h4>Re-fetching before analysis</h4>
 <p>For auto-fetched DEM sources (GSI, Terrarium, Virtual Shizuoka, Nagano, Netherlands, France, New Zealand), the analysis uses the DEM already fetched. Only when the analysis area extends beyond it, the plugin asks whether to fetch it again: <strong>OK</strong> re-fetches the DEM (and the DSM, if set) and then runs the analysis; <strong>No</strong> cancels the run. Local DEM/DSM files are analysed on the overlapping part without asking.</p>
 
+<h4>Snap to Last Run</h4>
+<p>With <strong>Overwrite existing files</strong> checked, <strong>Snap to Last Run</strong> appears next to it when the run to be overwritten was made from the same DEM file as the current one (same location, size and modified time) and its analysis area lies inside the current DEM. Otherwise it is hidden. It is off by default.</p>
+<p>Ticking it shows the area of that run in Design Preview and turns off <strong>Lock Map</strong>. The analysis then uses exactly that area, whatever the preview shows. Resizing the window keeps it; moving or zooming the preview (including the buttons that match it to the main map) unticks it, and the analysis follows the preview as usual. Tick it again to return to the area of that run.</p>
+<p>Results whose settings have not changed are taken from that run instead of being calculated again: Slope Stability, Valley Terrain, Flow Estimation (also only with the same DSM file), CS Map and CS Valley. Results are reused only from a run made with the same plugin version and the same analysis grid. Hillshade, Elevation Background and Overall Risk are always calculated again. The message after the analysis lists what was reused. Without Snap to Last Run, an overwrite calculates everything again.</p>
+<p>The area and DEM are recorded from version 2.0.4, so runs made earlier need one new analysis before the option appears. It is also not offered after the DEM file has been made again (for example, after fetching VS tiles again) or after the data has been moved to another folder or PC.</p>
+
 <h3>TIF / ZIP Layout</h3>
 <table>
   <tr><th>Pattern</th><th>Action</th></tr>
@@ -312,7 +318,7 @@ All parameters describe the properties of the "topsoil down to the hard layer".<
 </ul>
 <table>
   <tr><th>FS threshold</th><th>When to use (guide)</th></tr>
-  <tr><td>0.8</td><td>Check whether any especially hazardous spots exist (little to protect downslope / temporary work)</td></tr>
+  <tr><td>1.0 (lowest)</td><td>Look only at unstable slopes (FS below 1.0), without a caution band</td></tr>
   <tr><td>1.2 (default)</td><td>Pick up hazards worth noting (ordinary forest roads and operations)</td></tr>
   <tr><td>1.5</td><td>Keep a safety margin (permanent roads, stream crossings, higher uncertainty)</td></tr>
   <tr><td>2.0+</td><td>Sites needing special care (houses / key structures downslope, heavy-rain scenario)</td></tr>
@@ -498,7 +504,7 @@ USDA NRCS National Engineering Handbook, Part 630.</p>
   <tr><td><code>flow_peak.tif</code></td><td>Peak load Qp [m³/s] — maximum instantaneous discharge</td></tr>
   <tr><td><code>flow_mean.tif</code></td><td>Mean load Qm [m³/s] — sustained discharge over (duration + Tc)</td></tr>
   <tr><td><code>tc.tif</code></td><td>Time load — time of concentration Tc [h]</td></tr>
-  <tr><td><code>cs_map/cs_map*.tif</code></td><td>Standalone CS MAP export from the selected or fetched DEM raster</td></tr>
+  <tr><td><code>cs_map/cs_map*.tif</code></td><td>CS MAP exports of earlier versions (no longer written; CS Map and CS Valley are now kept in the run folder)</td></tr>
   <tr><td><code>zip/FOL_*-all.zip</code></td><td>Export for WebODM Importer (DTM / DSM / Ortho; <code>DATA_SOURCES.txt</code> for Netherlands / France / New Zealand)</td></tr>
   <tr><td><code>archive/&lt;name&gt;/</code></td><td>Internal storage for Named Exports, including <code>fol_archive.json</code>, saved <code>.qml</code> styles, enabled Flow Buffer GeoTIFFs, and the analysis DEM (<code>elev_relief.tif</code>)</td></tr>
 </table>
@@ -519,8 +525,8 @@ USDA NRCS National Engineering Handbook, Part 630.</p>
   <li>The FS threshold does not change the colours; it sets which slopes go into High Risk.</li>
 </ul>
 <table>
-  <tr><th>FS threshold</th><td>0.8</td><td>1.0</td><td>1.2 (default)</td><td>1.5</td><td>2.0</td></tr>
-  <tr><th>Slopes in High Risk</th><td>56–65°</td><td>41–75°</td><td>33–78°</td><td>27–81°</td><td>20–83°</td></tr>
+  <tr><th>FS threshold</th><td>1.0</td><td>1.2 (default)</td><td>1.5</td><td>2.0</td></tr>
+  <tr><th>Slopes in High Risk</th><td>41–75°</td><td>33–78°</td><td>27–81°</td><td>20–83°</td></tr>
 </table>
 <p>These angles are not the road-construction slope classes (see <em>How to read this judgment</em> in Parameter Setting Hints).</p>
 
@@ -562,10 +568,10 @@ The legend lists only the levels found in the run. <strong>High Risk</strong> ma
 is high, together with slopes below the FS threshold.</p>
 
 <h3>Background processing (progress / stop)</h3>
-<p>Analysis, DEM/DSM fetching, CS MAP export and WebODM Importer export run in the background, so QGIS stays responsive. During analysis, the <strong>Run Analysis</strong> button becomes a progress bar showing the percentage, with the current step and the estimated time remaining below it (the estimate is based on the previous run). <strong>Stop</strong> stops the analysis, and <strong>Cancel</strong> on the DEM / DSM row stops a fetch. Switching projects or closing the plugin window cancels a running task and removes its partial files.</p>
+<p>Analysis, DEM/DSM fetching and WebODM Importer export run in the background, so QGIS stays responsive. During analysis, the <strong>Run Analysis</strong> button becomes a progress bar showing the percentage, with the current step and the estimated time remaining below it (the estimate is based on the previous run). <strong>Stop</strong> stops the analysis, and <strong>Cancel</strong> on the DEM / DSM row stops a fetch. Switching projects or closing the plugin window cancels a running task and removes its partial files.</p>
 
-<h3>CS MAP Export</h3>
-<p><strong>Run Export</strong> under <strong>Terrain Data &gt; CS Map Export</strong> creates a CS-style terrain visualization from the selected DEM. Local DEM files are exported as a whole raster; fetched sources such as VS LP/Grid, GSI DEM, and Terrarium use the currently fetched DEM raster. The output file name is derived from the exported area's center coordinate and size, so exports of different areas never collide or overwrite one another. When <strong>Overwrite Same Location</strong> is checked (default), re-exporting the same area replaces the previous file for that location; unchecked, each re-export of that same area is kept as a separate file instead. The export is always added to QGIS; when <strong>Set As Layer</strong> is checked, it is also set as the current <strong>Layer Settings &gt; Tile Layer</strong> selection.</p>
+<h3>CS Map Products</h3>
+<p>Check <strong>CS Map</strong> and/or <strong>CS Valley</strong> under <strong>Terrain Data &gt; CS Map Products</strong> to create them on <strong>Run Analysis</strong>, from the same DEM as the analysis. They are kept in the analysis run folder (<code>cs_map.tif</code>, <code>cs_valley.tif</code>) and deleted, moved and exported together with the run. CS Valley is the CS Map with only its valleys kept and the rest faint, to lay over other base layers. They are not added to the QGIS layers or the main map: they are listed in <strong>Layer Settings &gt; Tile Layer / Background Layer</strong> for the selected analysis and drawn only in the preview; choosing another analysis shows that analysis's own. <strong>Set As Layer</strong> sets the new one as the <strong>Tile Layer</strong> after the analysis (<strong>Prefer CS Valley</strong> chooses CS Valley when both are made). <strong>Export to Project</strong> adds them to the named group, unchecked at the bottom so they do not hide the main map. Not available for 5 m or coarser DEMs. Files in the <code>cs_map</code> folder written by earlier versions are left as they are.</p>
 <div class="note">
   <strong>Input data:</strong> a CS-style map only resolves micro-relief that is genuinely present in the DEM, and it assumes a LiDAR-grade ground surface. A photogrammetric DTM (e.g. from WebODM / drone imagery) has low ground-surface accuracy: under forest canopy the ground is largely interpolated between sparse points, so fine structure in the CS map can be an interpolation artifact rather than real terrain. Prefer LiDAR, or open-terrain / leaf-off captures; treat forested photogrammetric results as indicative only.
 </div>
@@ -573,11 +579,11 @@ is high, together with slopes below the FS threshold.</p>
   <strong>Note:</strong> The color balance is tuned for Forestry Operations Lite so analysis layers such as flow, wetness, and terrain features remain easy to interpret.
 </div>
 <div class="figure" style="margin-top:14px;">
-  <button class="image-zoom" type="button" data-group="cs-map" data-src="cs_style_map_example.jpg" data-caption="CS-style terrain from CS Map Export, set as Layer Settings &gt; Tile Layer, with Valley Terrain and Flow Estimation layers overlaid in the preview."><img src="cs_style_map_example.jpg" alt="CS-style terrain map with Valley Terrain and Flow Estimation overlaid in Forestry Operations Lite"></button>
+  <button class="image-zoom" type="button" data-group="cs-map" data-src="cs_style_map_example.jpg" data-caption="CS Map made with the analysis, set as Layer Settings &gt; Tile Layer, with Valley Terrain and Flow Estimation layers overlaid in the preview."><img src="cs_style_map_example.jpg" alt="CS-style terrain map with Valley Terrain and Flow Estimation overlaid in Forestry Operations Lite"></button>
   <p style="color:#666; font-size:0.86em; margin:6px 0 0;">Example: CS-style terrain output set as the Tile Layer, with Valley Terrain and Flow Estimation overlaid. The tuned colour balance keeps the overlay readable against the terrain.</p>
 </div>
 <div class="note">
-  CS立体図 is a terrain visualization method proposed by Nagano Prefecture Forestry Research Center. The method is described as open, but exported maps also follow the license and attribution requirements of the input DEM.
+  CS立体図 is a terrain visualization method proposed by Nagano Prefecture Forestry Research Center. The method is described as open, but exported maps also follow the license and attribution requirements of the input DEM. CS Valley borrows the colour-scheme idea of CS立体図.
 </div>
 
 <h3>Named Exports</h3>
@@ -588,7 +594,8 @@ adds the analysis display layers found for that run to QGIS as a persistent grou
 the same name. The current visibility, opacity, Filter, and Flow Buffer settings become
 the starting display state. QGIS styles are saved as adjacent <code>.qml</code> files;
 enabled Flow Buffers are materialised as real GeoTIFFs. The layers keep the same stacking
-order as the analysis display. The folder also holds the analysis DEM
+order as the analysis display. A CS Map or CS Valley made with the run is added unchecked at the
+bottom of the group, so it does not hide the main map. The folder also holds the analysis DEM
 (<code>elev_relief.tif</code>, shown as Elevation Background), so a Named Export stays complete
 after its source run or the DEM cache is deleted, and its folder can be moved to another
 project or PC.</p>
@@ -855,6 +862,12 @@ in progress.</p>
 <h4>解析前の再取得</h4>
 <p>自動取得型の DEM（国土地理院・Terrarium・Virtual Shizuoka・長野・オランダ・フランス・ニュージーランド）は、取得済みの DEM で解析します。解析範囲がその外に出るときだけ再取得するかを確認し、<strong>OK</strong> で DEM（DSM がセットされていれば DSM も）を取り直してから解析、<strong>No</strong> で解析を中止します。ローカルの DEM/DSM ファイルは確認なしで重なる部分を解析します。</p>
 
+<h4>Snap to Last Run（前回の範囲で上書き）</h4>
+<p><strong>Overwrite existing files</strong> にチェックを入れると、上書きする解析が今と同じ DEM ファイル（場所・大きさ・更新時刻が同じ）から作られていて、その解析範囲が今の DEM に収まるときだけ、横に <strong>Snap to Last Run</strong> が出ます。それ以外は出ません。最初はオフです。</p>
+<p>チェックを入れると、その解析の範囲を Design Preview に出し、<strong>Lock Map</strong> を外します。解析は、プレビューに何が映っていても、その範囲で行います。ウィンドウの大きさを変えても範囲は変わりません。プレビューを移動・拡大縮小すると（本体地図に合わせるボタンを含む）チェックが外れ、いつもどおりプレビューの範囲で解析します。もう一度入れると、その解析の範囲に戻ります。</p>
+<p>条件の変わらない結果は、計算し直さずにその解析のものを使います。対象は Slope Stability・Valley Terrain・Flow Estimation（DSM ファイルも同じときだけ）・CS Map・CS Valley です。使い回すのは、プラグインの版と解析の格子が同じ解析からだけです。Hillshade・Elevation Background・Overall Risk は毎回計算し直します。使い回したものは、解析後のメッセージに出ます。Snap to Last Run を使わない上書きでは、すべて計算し直します。</p>
+<p>範囲と DEM の記録は 2.0.4 から行うため、それより前の解析では、一度解析し直すと出るようになります。DEM ファイルを作り直したとき（VS のタイルを取り直したときなど）や、データを別のフォルダ・PC へ移したときも出ません。</p>
+
 <h3>TIF / ZIP の配置</h3>
 <table>
   <tr><th>パターン</th><th>操作</th></tr>
@@ -940,7 +953,7 @@ FS は傾斜角・内部摩擦角・粘着力・土壌深度・飽和率から�
 </ul>
 <table>
   <tr><th>FS 閾値</th><th>使う場面（目安）</th></tr>
-  <tr><td>0.8</td><td>特に危険な箇所があるかを見る（下流に守るものが少ない／一時的作業）</td></tr>
+  <tr><td>1.0（下限）</td><td>要注意の帯を設けず、不安定な斜面（FS 1.0 未満）だけを見る</td></tr>
   <tr><td>1.2（既定）</td><td>注意すべき危険を拾う（通常の作業道・施業）</td></tr>
   <tr><td>1.5</td><td>安全に余裕をみる（恒久林道・渡渉部・不確実性が高い）</td></tr>
   <tr><td>2.0〜</td><td>特に慎重を要する現場（人家・重要構造物が下流／豪雨想定）</td></tr>
@@ -1105,7 +1118,7 @@ USDA NRCS National Engineering Handbook, Part 630。</p>
   <tr><td><code>flow_peak.tif</code></td><td>Peak load Qp [m³/s] — 最大瞬間流量</td></tr>
   <tr><td><code>flow_mean.tif</code></td><td>Mean load Qm [m³/s] — （継続時間 + Tc）で割った持続的な流量</td></tr>
   <tr><td><code>tc.tif</code></td><td>Time load — 流達時間 Tc [h]</td></tr>
-  <tr><td><code>cs_map/cs_map*.tif</code></td><td>選択中または取得済みDEMラスタから作成する単独CS MAP出力</td></tr>
+  <tr><td><code>cs_map/cs_map*.tif</code></td><td>以前の版のCS MAP出力（今は書き出さない。CS Map・CS Valleyは解析番号のフォルダに入る）</td></tr>
   <tr><td><code>zip/FOL_*-all.zip</code></td><td>Export for WebODM Importer の書き出し（DTM / DSM / Ortho。オランダ・フランス・ニュージーランドは <code>DATA_SOURCES.txt</code> 付き）</td></tr>
   <tr><td><code>archive/&lt;名前&gt;/</code></td><td>Named Exportsの内部保存先。<code>fol_archive.json</code>、保存済み<code>.qml</code>スタイル、有効なFlow BufferのGeoTIFF、解析のDEM（<code>elev_relief.tif</code>）を含む</td></tr>
 </table>
@@ -1126,8 +1139,8 @@ USDA NRCS National Engineering Handbook, Part 630。</p>
   <li>FS 閾値は色を変えず、High Risk に入れる傾斜を決めます。</li>
 </ul>
 <table>
-  <tr><th>FS 閾値</th><td>0.8</td><td>1.0</td><td>1.2（既定）</td><td>1.5</td><td>2.0</td></tr>
-  <tr><th>High Risk に入る傾斜</th><td>56〜65°</td><td>41〜75°</td><td>33〜78°</td><td>27〜81°</td><td>20〜83°</td></tr>
+  <tr><th>FS 閾値</th><td>1.0</td><td>1.2（既定）</td><td>1.5</td><td>2.0</td></tr>
+  <tr><th>High Risk に入る傾斜</th><td>41〜75°</td><td>33〜78°</td><td>27〜81°</td><td>20〜83°</td></tr>
 </table>
 <p>この角度は作業道の傾斜区分とは別のものです（パラメータ設定ヒントの<em>この判定の見方</em>）。</p>
 
@@ -1160,10 +1173,10 @@ Named Exportでは解析ファイルと同じ場所にGeoTIFFとして保存し�
 <p><strong>Overall Risk</strong> は、不安定な斜面・湿りやすい地形・水の集まりが重なるほど高くなります。凡例には、その解析に現れた段階だけを表示します。<strong>High Risk</strong> は、重なりの大きい所に、FS 閾値を下回る斜面を加えた範囲です。</p>
 
 <h3>バックグラウンド処理（進捗・中止）</h3>
-<p>解析・DEM/DSM の取得・CS MAP 出力・WebODM Importer 向け書き出しはバックグラウンドで行い、QGIS の操作を止めません。解析中は <strong>Run Analysis</strong> ボタンが進捗バー（%）になり、その下に現在の段階と残り時間の目安を表示します（目安は前回の解析の速さから計算）。<strong>Stop</strong> で解析を、DEM / DSM 行の <strong>Cancel</strong> で取得を中止できます。プロジェクトを切り替えた場合やプラグインウィンドウを閉じた場合も、実行中の処理を中止して途中のファイルを削除します。</p>
+<p>解析・DEM/DSM の取得・WebODM Importer 向け書き出しはバックグラウンドで行い、QGIS の操作を止めません。解析中は <strong>Run Analysis</strong> ボタンが進捗バー（%）になり、その下に現在の段階と残り時間の目安を表示します（目安は前回の解析の速さから計算）。<strong>Stop</strong> で解析を、DEM / DSM 行の <strong>Cancel</strong> で取得を中止できます。プロジェクトを切り替えた場合やプラグインウィンドウを閉じた場合も、実行中の処理を中止して途中のファイルを削除します。</p>
 
-<h3>CS MAP Export</h3>
-<p><strong>Terrain Data &gt; CS Map Export</strong> の <strong>Run Export</strong> で、選択中のDEMからCS系の地形表現ラスタを作成します。ローカルDEMファイルはラスタ全体、VS LP/Grid・GSI DEM・Terrarium などの取得型ソースは現在取得済みのDEMラスタ全体を対象にします。出力ファイル名は書き出し範囲の中心座標と面積から決まるため、別の範囲を書き出しても互いに上書きされることはありません。<strong>Overwrite Same Location</strong>（既定でオン）がオンの場合、同じ範囲を出し直すと該当ファイルを上書きします。オフの場合は同じ範囲の再出力も別ファイルとして残ります。出力は常にQGISへ追加され、<strong>Set As Layer</strong> をオンにすると <strong>Layer Settings &gt; Tile Layer</strong> にも直接設定します。</p>
+<h3>CS Map Products</h3>
+<p><strong>Terrain Data &gt; CS Map Products</strong> で <strong>CS Map</strong>・<strong>CS Valley</strong> にチェックすると、<strong>Run Analysis</strong> のときに解析と同じDEMから作ります。解析番号のフォルダ（<code>cs_map.tif</code>、<code>cs_valley.tif</code>）に入り、解析と一緒に削除・移動・書き出しされます。CS Valley はCS Mapの谷だけを残し、ほかを薄くしたもので、別のベースレイヤーの上に重ねて使います。QGISのレイヤーやメイン地図には追加せず、選んでいる解析のものを <strong>Layer Settings &gt; Tile Layer / Background Layer</strong> の選択肢に出して、プレビューでだけ描きます。解析を切り替えると、その解析のものに入れ替わります。<strong>Set As Layer</strong> をオンにすると解析の後に <strong>Tile Layer</strong> に設定します（両方作ったときは <strong>Prefer CS Valley</strong> で CS Valley を選びます）。<strong>Export to Project</strong> では、メイン地図を隠さないよう、命名グループの一番下にチェックを外して加えます。5m以上の粗いDEMでは使えません。以前の版が <code>cs_map</code> フォルダに書き出したファイルはそのまま残ります。</p>
 <div class="note">
   <strong>入力データについて:</strong> CS系表現図は DEM に実在する微地形しか描けず、LiDAR 級の地表面を前提とします。写真測量由来の DTM（WebODM／ドローン空撮など）は地表面精度が低く、特に林冠下では疎な地表点の間を補間しているだけなので、CS図に出る細かい構造は実地形ではなく補間アーティファクトのことがあります。LiDAR、または開放地・落葉期・十分に管理された撮影を優先し、林内の写真測量結果は参考程度に扱ってください。
 </div>
@@ -1171,11 +1184,11 @@ Named Exportでは解析ファイルと同じ場所にGeoTIFFとして保存し�
   <strong>注意:</strong> 本プラグインでは、流量・湿潤・地形特徴などの解析データを判断しやすいよう、CS系地形表現の色味を調整しています。
 </div>
 <div class="figure" style="margin-top:14px;">
-  <button class="image-zoom" type="button" data-group="cs-map" data-src="cs_style_map_example.jpg" data-caption="CS Map Export で出力したCS系地形を Layer Settings &gt; Tile Layer に設定し、プレビューで Valley TerrainとFlow Estimation レイヤーを重ねた表示例。"><img src="cs_style_map_example.jpg" alt="Forestry Operations Lite でCS系地形に流量解析を重ねた表示例"></button>
+  <button class="image-zoom" type="button" data-group="cs-map" data-src="cs_style_map_example.jpg" data-caption="解析で作ったCS Mapを Layer Settings &gt; Tile Layer に設定し、プレビューで Valley TerrainとFlow Estimation レイヤーを重ねた表示例。"><img src="cs_style_map_example.jpg" alt="Forestry Operations Lite でCS系地形に流量解析を重ねた表示例"></button>
   <p style="color:#666; font-size:0.86em; margin:6px 0 0;">表示例：CS系地形の出力を Tile Layer に設定し、Valley Terrain、Flow Estimation を重ねた状態。調整済みの色味により、地形の上でも重ねた解析レイヤーが読み取りやすい。</p>
 </div>
 <div class="note">
-  CS立体図は長野県林業総合センターが考案した地形表現図法です。図法自体はオープンと説明されていますが、出力した地図の利用条件は入力DEMのライセンス・出典表示条件にも従います。
+  CS立体図は長野県林業総合センターが考案した地形表現図法です。図法自体はオープンと説明されていますが、出力した地図の利用条件は入力DEMのライセンス・出典表示条件にも従います。CS ValleyはCS立体図の配色の考えを流用しています。
 </div>
 
 <h3>Named Exports</h3>
@@ -1184,7 +1197,7 @@ Named Exportでは解析ファイルと同じ場所にGeoTIFFとして保存し�
 <strong>Named Exports</strong> へ移し、そのRunにある解析表示用レイヤーを同じ名前の永続グループとして
 QGISへ追加します。現在の表示状態、不透明度、Filter、Flow Bufferが初期表示として引き継がれます。
 QGISスタイルは隣接する<code>.qml</code>へ保存し、有効なFlow Bufferは実体のあるGeoTIFFとして保存します。
-積み順は解析表示と同じです。フォルダには解析のDEM（<code>elev_relief.tif</code>、Elevation Backgroundとして表示）も入るので、
+積み順は解析表示と同じです。解析で作ったCS Map・CS Valleyは、メイン地図を隠さないよう、グループの一番下にチェックを外して加えます。フォルダには解析のDEM（<code>elev_relief.tif</code>、Elevation Backgroundとして表示）も入るので、
 元の解析やDEMキャッシュを削除してもNamed Exportはそろったまま使え、フォルダを別のプロジェクトや別のPCへ移せます。</p>
 <p>レイヤーパネルに存在するNamed Exportを選ぶと、FOLは一時的な<code>Run &lt;名前&gt;</code>の複製を作らず、
 その実レイヤーへ直接接続します。FOLで変更した表示、不透明度、Filter、Flow Bufferは命名レイヤーへ

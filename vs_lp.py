@@ -515,13 +515,16 @@ def download_grid_tif(code: str, year: int, out_dir: str, lp_type: str = "Grid",
 
 # ── GeoTIFF マージ ────────────────────────────────────────────────────────────
 
-def merge_tifs(tif_paths: list, out_path: str, src_nodata=None):
+def merge_tifs(tif_paths: list, out_path: str, src_nodata=None, progress_cb=None):
     """複数 GeoTIFF を gdal.Warp でマージして out_path に保存。後に並べたものが上になる。
-    src_nodata を渡すと、その値の画素は下のタイルを隠さない（DEM の年度の重ね合わせ用）。"""
+    src_nodata を渡すと、その値の画素は下のタイルを隠さない（DEM の年度の重ね合わせ用）。
+    progress_cb(0..1) は進捗。False を返すと中止する（例外になる）。"""
     from osgeo import gdal
     options = {}
     if src_nodata is not None:
         options = {"srcNodata": src_nodata, "dstNodata": src_nodata}
+    if progress_cb is not None:
+        options["callback"] = lambda done, _msg, _data: 1 if progress_cb(done) else 0
     result = gdal.Warp(
         out_path, tif_paths,
         format="GTiff",

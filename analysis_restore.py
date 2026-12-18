@@ -224,6 +224,6 @@ def restore(widget, out_dir, project_path):
     widget._update_flow_coef_state()
     widget._update_resample_indicator()
     widget._update_vs_export_buttons()
-    widget._update_cs_map_export_state()
+    widget._update_cs_products_state()
     widget._set_coverage_suppressed(False)
     return True

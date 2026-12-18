@@ -11,28 +11,28 @@ A QGIS plugin for terrain analysis supporting forestry site assessment.
 - Load DEM from local files or online sources (GSI elevation tiles for Japan; AWS Terrarium for global coverage; high-resolution open data for the Netherlands, France and New Zealand)
 - Optional DSM — aligned to the analysis DEM grid; canopy height sets flow coefficients where DSM is valid, and editable fallback coefficients cover missing DSM cells. Each run records DSM coverage and applied settings in `params.json` and Analysis Conditions.
 - Compute **slope stability** (infinite-slope factor of safety), **TWI** (Topographic Wetness Index), **valley terrain**, and **flow estimation**
-- Export a **CS MAP** terrain visualization from the current DEM extent, with optional direct assignment to Layer Settings > Tile Layer
-- Preview canvas with bidirectional sync to the QGIS main map window
+- Create **CS Map** and **CS Valley** terrain visualizations with the analysis, used as preview base maps from Layer Settings without adding layers to the project
+- Independent preview canvas: two buttons to the right of **Export to Project** match the preview to the QGIS main map, or the main map to the preview, when you choose
 - Layer settings (background / tile / GPKG) displayed in the preview independent of analysis data
 - Map lock: fix the preview to the analysis extent while continuing to navigate the main window freely
 - Active analysis results are grouped by run number; exported results are named and managed separately under **Named Exports**
 - Preview status bar shows centre coordinates, scale, area (ha), and CRS
-- Analysis, DEM/DSM fetching, CS MAP export and WebODM Importer export run in the background, so QGIS stays responsive; analysis shows the current step and the estimated time remaining
+- Analysis, DEM/DSM fetching and WebODM Importer export run in the background, so QGIS stays responsive; analysis shows the current step and the estimated time remaining
 - Running tasks can be stopped with **Stop** / **Cancel**; switching projects or closing the plugin window cancels a running task and removes its partial files
 
 ![QGIS Main Window](forestry_operations_lite_QGIS_window.jpg)
 
 ---
 
-## CS MAP Export
+## CS Map Products
 
-Use **Run Export** under **Terrain Data > CS Map Export** to create a CS-style terrain map from the selected DEM. Local DEM files are exported as a whole raster; fetched sources such as VS LP/Grid, GSI DEM, and Terrarium use the currently fetched DEM raster. The output file name is derived from the exported area's center coordinate and size, so exports of different areas never collide or overwrite one another. When **Overwrite Same Location** is checked (default), re-exporting the same area replaces the previous file for that location; unchecked, each re-export of that same area is kept as a separate file instead. The export is always added to QGIS; when **Set As Layer** is checked, it is also set as the current **Layer Settings > Tile Layer** selection so it appears in the preview as a base terrain layer.
+Check **CS Map** and/or **CS Valley** under **Terrain Data > CS Map Products** to create them on **Run Analysis**, from the same DEM as the analysis. They are kept in the analysis run folder (`cs_map.tif`, `cs_valley.tif`) and deleted, moved and exported together with the run. CS Valley is the CS Map with only its valleys kept and the rest faint, to lay over other base layers. They are not added to the QGIS layers or the main map: they are listed in **Layer Settings > Tile Layer / Background Layer** for the selected analysis and drawn only in the preview; choosing another analysis shows that analysis's own. **Set As Layer** sets the new one as the **Tile Layer** after the analysis (**Prefer CS Valley** chooses CS Valley when both are made). **Export to Project** adds them to the named group, unchecked at the bottom so they do not hide the main map. Not available for 5 m or coarser DEMs. Files in the `cs_map` folder written by earlier versions are left as they are.
 
 > **Note:** The color balance is tuned for Forestry Operations Lite so analysis layers such as flow, wetness, and terrain features remain easy to interpret.
 
 ![CS-style terrain visualization with Valley Terrain and Flow Estimation overlaid](cs_style_map_example.jpg)
 
-The CS立体図 method was proposed by Nagano Prefecture Forestry Research Center. The method is described as open, but exported maps also depend on the license and attribution requirements of the input DEM.
+The CS立体図 method was proposed by Nagano Prefecture Forestry Research Center. The method is described as open, but exported maps also depend on the license and attribution requirements of the input DEM. CS Valley borrows the colour-scheme idea of CS立体図.
 
 ---
 
@@ -167,11 +167,21 @@ The record is created after the first successful analysis with this feature inst
 
 For auto-fetched DEM sources (GSI, Terrarium, VS LP/Grid, Nagano, the Netherlands, France, New Zealand), the analysis uses the DEM already fetched. Only when the analysis area extends beyond it, the plugin asks whether to fetch it again; **OK** re-fetches the DEM (and the DSM, if set) and then runs the analysis, **No** cancels the run. Local DEM files are analysed on the overlapping part without asking.
 
+### Snap to Last Run
+
+With **Overwrite existing files** checked, **Snap to Last Run** appears next to it when the run to be overwritten was made from the same DEM file as the current one (same location, size and modified time) and its analysis area lies inside the current DEM. Otherwise it is hidden. It is off by default.
+
+Ticking it shows the area of that run in Design Preview and turns off **Lock Map**. The analysis then uses exactly that area, whatever the preview shows. Resizing the window keeps it; moving or zooming the preview (including the buttons that match it to the main map) unticks it, and the analysis follows the preview as usual. Tick it again to return to the area of that run.
+
+Results whose settings have not changed are taken from that run instead of being calculated again: Slope Stability, Valley Terrain, Flow Estimation (also only with the same DSM file), CS Map and CS Valley. Results are reused only from a run made with the same plugin version and the same analysis grid. Hillshade, Elevation Background and Overall Risk are always calculated again. The message after the analysis lists what was reused. Without Snap to Last Run, an overwrite calculates everything again.
+
+The area and DEM are recorded from version 2.0.4, so runs made earlier need one new analysis before the option appears. It is also not offered after the DEM file has been made again (for example, after fetching VS tiles again) or after the data has been moved to another folder or PC.
+
 ### CRS recommendations
 
 - Analysis automatically prepares a north-up, square, metre-based DEM grid. Suitable projected CRSs (including Japanese plane rectangular systems) are retained; geographic, Web Mercator and non-metric inputs are converted to local UTM (80°S–84°N).
 - DSM is reprojected and aligned to the **final DEM grid**, including resolution, extent and pixel origin. Missing DSM pixels remain NoData; the existing manual flow-coefficient fallback applies there.
-- Source files are preserved. Changing the project display CRS is not required. The analysis CRS, grid and resampling are recorded in `params.json`. CS Map export uses the same DEM preparation.
+- Source files are preserved. Changing the project display CRS is not required. The analysis CRS, grid and resampling are recorded in `params.json`. CS Map and CS Valley are made from the same prepared DEM.
 - The source CRS must be defined. Declared elevation scales/offsets and metre/foot units are applied; unspecified elevation units are assumed to be metres. DEM and DSM must share a height datum: unknown datums cannot be inferred, and explicitly incompatible height datums are rejected during alignment.
 
 **UTM zone examples:**
@@ -250,9 +260,7 @@ forestry_operations_lite/
 │   ├── FOL_YYYYMMDD-all.zip
 │   └── FOL_YYYYMMDD_2-all.zip                ← sequential if same day
 │
-├── cs_map/                       # Standalone CS MAP exports
-│   ├── cs_map.tif                             ← overwrite mode
-│   └── cs_map_YYYYMMDD_HHMMSS.tif             ← non-overwrite mode
+├── cs_map/                       # CS MAP exports of earlier versions (no longer written)
 │
 ├── archive/                      # Internal storage for Named Exports
 │   └── {name}/
@@ -313,26 +321,26 @@ Hideharu Masai (Copyright © 2026)
 - ローカルファイルまたはオンラインのソース（国土地理院標高タイル・AWS Terrarium全球対応・オランダ／フランス／ニュージーランドの高精度オープンデータ）からDEMを読み込み
 - DSMオプション — 解析用DEMのグリッドに合わせ、有効なDSMでは樹冠高から流出・流速係数を自動算出。欠損部は指定した補完係数を使用し、DSM適用率と使用条件を `params.json` と Analysis Conditions に記録・表示します。
 - **斜面安定性**（無限斜面安全率）・**TWI**（地形湿潤指数）・**沢地形**・**流量推測**を計算
-- 現在のDEM範囲から **CS MAP** 地形表現を出力し、Layer Settings > Tile Layer へ直接割り当て可能
-- QGISメインマップとの双方向同期プレビューキャンバス
+- 解析と一緒に **CS Map**・**CS Valley** 地形表現を作り、プロジェクトにレイヤーを増やさずに Layer Settings からプレビューのベースマップとして使える
+- 独立して動かせるプレビューキャンバス：**Export to Project** の右の2つのボタンで、プレビューをQGISメインマップへ、またはメインマップをプレビューへ、必要なときに合わせる
 - 解析データの有無に関わらず、レイヤー設定（背景・タイル・GPKG）をプレビューに表示
 - 地図ロック：解析範囲にプレビューを固定しながら、メインウィンドウは自由に操作可能
 - 実行中の解析結果は解析番号で管理し、書き出した結果は名前を付けて **Named Exports** で別管理
 - プレビューステータスバーに中心座標・縮尺・面積（ha）・CRSを表示
-- 解析・DEM/DSMの取得・CS MAP出力・WebODM Importer向け書き出しはバックグラウンドで行い、QGISの操作を止めない。解析中は現在の段階と残り時間の目安を表示
+- 解析・DEM/DSMの取得・WebODM Importer向け書き出しはバックグラウンドで行い、QGISの操作を止めない。解析中は現在の段階と残り時間の目安を表示
 - 実行中の処理は **Stop** / **Cancel** で中止でき、プロジェクトの切り替えやプラグインウィンドウを閉じた場合も中止して途中のファイルを削除
 
 ---
 
-## CS MAP Export
+## CS Map Products
 
-**Terrain Data > CS Map Export** の **Run Export** で、選択中のDEMからCS系の地形表現ラスタを作成します。ローカルDEMファイルはラスタ全体、VS LP/Grid・GSI DEM・Terrarium などの取得型ソースは現在取得済みのDEMラスタ全体を対象にします。出力ファイル名は書き出し範囲の中心座標と面積から決まるため、別の範囲を書き出しても互いに上書きされることはありません。**Overwrite Same Location**（既定でオン）がオンの場合、同じ範囲を出し直すと該当ファイルを上書きします。オフの場合は同じ範囲の再出力も別ファイルとして残ります。出力は常にQGISへ追加され、**Set As Layer** をオンにすると **Layer Settings > Tile Layer** にも直接設定します。
+**Terrain Data > CS Map Products** で **CS Map**・**CS Valley** にチェックすると、**Run Analysis** のときに解析と同じDEMから作ります。解析番号のフォルダ（`cs_map.tif`、`cs_valley.tif`）に入り、解析と一緒に削除・移動・書き出しされます。CS Valley はCS Mapの谷だけを残し、ほかを薄くしたもので、別のベースレイヤーの上に重ねて使います。QGISのレイヤーやメイン地図には追加せず、選んでいる解析のものを **Layer Settings > Tile Layer / Background Layer** の選択肢に出して、プレビューでだけ描きます。解析を切り替えると、その解析のものに入れ替わります。**Set As Layer** をオンにすると解析の後に **Tile Layer** に設定します（両方作ったときは **Prefer CS Valley** で CS Valley を選びます）。**Export to Project** では、メイン地図を隠さないよう、命名グループの一番下にチェックを外して加えます。5m以上の粗いDEMでは使えません。以前の版が `cs_map` フォルダに書き出したファイルはそのまま残ります。
 
 > **注意:** 本プラグインでは、流量・湿潤・地形特徴などの解析データを判断しやすいよう、CS系地形表現の色味を調整しています。
 
 ![CS系地形表現にValley TerrainとFlow Estimationを重ねた表示例](cs_style_map_example.jpg)
 
-CS立体図は長野県林業総合センターが考案した地形表現図法です。図法自体はオープンと説明されていますが、出力した地図の利用条件は入力DEMのライセンス・出典表示条件にも従います。
+CS立体図は長野県林業総合センターが考案した地形表現図法です。図法自体はオープンと説明されていますが、出力した地図の利用条件は入力DEMのライセンス・出典表示条件にも従います。CS ValleyはCS立体図の配色の考えを流用しています。
 
 ---
 
@@ -467,11 +475,21 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 
 自動取得型の DEM（国土地理院・Terrarium・VS LP/Grid・長野・オランダ・フランス・ニュージーランド）は、取得済みの DEM で解析します。解析範囲がその外に出るときだけ再取得するかを確認し、**OK** で DEM（DSM がセットされていれば DSM も）を取り直してから解析、**No** で解析を中止します。ローカルの DEM ファイルは確認なしで重なる部分を解析します。
 
+### Snap to Last Run（前回の範囲で上書き）
+
+**Overwrite existing files** にチェックを入れると、上書きする解析が今と同じ DEM ファイル（場所・大きさ・更新時刻が同じ）から作られていて、その解析範囲が今の DEM に収まるときだけ、横に **Snap to Last Run** が出ます。それ以外は出ません。最初はオフです。
+
+チェックを入れると、その解析の範囲を Design Preview に出し、**Lock Map** を外します。解析は、プレビューに何が映っていても、その範囲で行います。ウィンドウの大きさを変えても範囲は変わりません。プレビューを移動・拡大縮小すると（本体地図に合わせるボタンを含む）チェックが外れ、いつもどおりプレビューの範囲で解析します。もう一度入れると、その解析の範囲に戻ります。
+
+条件の変わらない結果は、計算し直さずにその解析のものを使います。対象は Slope Stability・Valley Terrain・Flow Estimation（DSM ファイルも同じときだけ）・CS Map・CS Valley です。使い回すのは、プラグインの版と解析の格子が同じ解析からだけです。Hillshade・Elevation Background・Overall Risk は毎回計算し直します。使い回したものは、解析後のメッセージに出ます。Snap to Last Run を使わない上書きでは、すべて計算し直します。
+
+範囲と DEM の記録は 2.0.4 から行うため、それより前の解析では、一度解析し直すと出るようになります。DEM ファイルを作り直したとき（VS のタイルを取り直したときなど）や、データを別のフォルダ・PC へ移したときも出ません。
+
 ### CRS推奨
 
 - 解析前にDEMをメートル単位・北向き・正方形セルへ自動調整します。適切な投影座標系（日本の平面直角座標系など）は維持し、緯度経度・Web Mercator・メートル以外のCRSは地域のUTMへ変換します（南緯80度～北緯84度）。
 - DSMは**最終的な解析用DEMの格子**へ再投影・位置合わせします。解像度・範囲・ピクセル原点を一致させ、DSM欠損箇所はNoDataのまま扱い、従来どおり手動指定の流出・流速係数を使用します。
-- 元ファイルは変更しません。プロジェクトの表示CRSを変更する必要はありません。解析CRS・格子・補間方法は `params.json` に記録します。CS Map出力にも同じDEM前処理を適用します。
+- 元ファイルは変更しません。プロジェクトの表示CRSを変更する必要はありません。解析CRS・格子・補間方法は `params.json` に記録します。CS Map・CS Valleyも同じ前処理をしたDEMから作ります。
 - 入力CRSが不明な場合は停止します。標高の倍率・オフセット・メートル／フィート単位の明示情報は反映し、標高単位が未記載ならメートルとみなします。DEMとDSMの高さの基準は揃えてください。不明な高さの基準は推測できず、明示的に異なる高さの基準は位置合わせ時に検出して中止・再試行・DSMなしで続行を選択できます。
 
 **UTMゾーン例：**
@@ -550,9 +568,7 @@ forestry_operations_lite/
 │   ├── FOL_YYYYMMDD-all.zip
 │   └── FOL_YYYYMMDD_2-all.zip                ← 同日2回目以降
 │
-├── cs_map/                       # 単独CS MAP出力
-│   ├── cs_map.tif                             ← 上書きモード
-│   └── cs_map_YYYYMMDD_HHMMSS.tif             ← 非上書きモード
+├── cs_map/                       # 以前の版のCS MAP出力（今は書き出さない）
 │
 ├── archive/                      # Named Exportsの内部保存先
 │   └── {名前}/

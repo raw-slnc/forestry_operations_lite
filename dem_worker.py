@@ -18,6 +18,7 @@ import os
 import shutil
 import string
 import tempfile
+import time
 import traceback
 
 import numpy as np
@@ -40,6 +41,8 @@ class DemJobWorker(QThread):
 
     # 状況の文言（lblDemInfo に出す）
     message = pyqtSignal(str)
+    # 文言に枚数・MB・% が出ない段階なら True（ブロックを流す）。message の直前に出す
+    busy = pyqtSignal(bool)
     # (result, cancelled, error)  error は利用者に見せる文言
     done = pyqtSignal(object, bool, str)
 
@@ -81,7 +84,9 @@ class DemJobWorker(QThread):
         if self._cancelled:
             raise DemFetchCancelled()
 
-    def report(self, text):
+    def report(self, text, counting=False):
+        """状況の文言を伝える。counting: 文言の枚数・MB・% で進み具合が分かる段階。"""
+        self.busy.emit(not counting)
         self.message.emit(text)
 
     # ── スレッド本体 ──
@@ -118,7 +123,7 @@ def fetch_tile_dem(ctx, sources, ext84, out_dir, fname_prefix, fetch_msg, reproj
 
     def _progress(done, total):
         if total > 1:
-            ctx.report(f"{fetch_msg} {done}/{total} tiles")
+            ctx.report(f"{fetch_msg} {done}/{total} tiles", counting=True)
 
     gsi_loader = GSITileDEMLoader()
     try:
@@ -172,7 +177,7 @@ def _cancel_aware_progress(ctx, fmt):
     """resolve_years 等の progress_cb(done, total) 用: 中止を確かめてから文言を出す。"""
     def _cb(done, total):
         ctx.check()
-        ctx.report(fmt.format(done=done, total=total))
+        ctx.report(fmt.format(done=done, total=total), counting="{done}" in fmt)
     return _cb
 
 
@@ -180,9 +185,9 @@ def _download_progress(ctx, prefix):
     """download_* の progress_cb(downloaded, total) 用（_download が 0.15秒ごとに呼ぶ）。"""
     def _cb(downloaded, total):
         if total > 0:
-            ctx.report(f"{prefix}{downloaded / 1e6:.0f}/{total / 1e6:.0f}MB…")
+            ctx.report(f"{prefix}{downloaded / 1e6:.0f}/{total / 1e6:.0f}MB…", counting=True)
         else:
-            ctx.report(f"{prefix}{downloaded / 1e6:.0f}MB…")
+            ctx.report(f"{prefix}{downloaded / 1e6:.0f}MB…", counting=True)
     return _cb
 
 
@@ -479,7 +484,8 @@ def _tile_progress(ctx, prefix, place_fmt="{}"):
             ctx.report(f"{prefix}: checking {where}…")
         else:
             downloaded, total = detail
-            ctx.report(f"{prefix}: downloading {downloaded / 1e6:.0f}/{total / 1e6:.0f}MB from {where}…")
+            ctx.report(f"{prefix}: downloading {downloaded / 1e6:.0f}/{total / 1e6:.0f}MB from {where}…",
+                       counting=True)
     return _cb
 
 
@@ -742,67 +748,7 @@ def create_background_terrain(ctx, folder, reference_path, dem_path, missing):
     return folder
 
 
-# ── 書き出し（CS Map / VS → WODMI ZIP）──────────────────────────────────────
-
-def cs_map_compute(ctx, src_path, src_loader, resample, resample_threshold, resample_target):
-    """CS Map の前半: DEM 全体を読み込み、検査・リサンプルして CS Map（RGBA）を作る。
-
-    src_path   : 読み込む DEM ファイル（画面側とは別に開く）。無ければ src_loader を使う
-    src_loader : 読み込み済み（data のある）DEM。src_path が無いときだけ使う
-    resample   : (loader, target) -> loader（dockwidget の _resample_dem）
-    戻り値: {"dem": DEM（data/gt/crs_wkt/cell_size）, "rgba": ndarray}
-    """
-    from .terrain import cs_map as cm
-    from .terrain.dem_loader import DEMLoader
-
-    ctx.report("Reading DEM...")
-    if src_path:
-        try:
-            loader = DEMLoader()
-            loader.load(src_path)
-        except Exception as exc:
-            raise DemFetchError(f"CS MAP DEM read failed: {exc}")
-    else:
-        loader = src_loader
-    if getattr(loader, "data", None) is None:
-        raise DemFetchError("DEM has no raster data.")
-    if np.all(np.isnan(loader.data)):
-        raise DemFetchError("DEM has no valid elevation values.")
-    ctx.check()
-    ctx.report("Preparing DEM coordinate system and analysis grid...")
-    loader = loader.prepare_for_analysis()
-    if loader.cell_size < resample_threshold:
-        ctx.report(f"Resampling {loader.cell_size:.3f}m -> {resample_target}m ...")
-        loader = resample(loader, resample_target)
-    ctx.check()
-    ctx.report("Creating CS MAP...")
-    rgba = cm.compute_cs_map(loader.data, loader.cell_size)
-    return {"dem": loader, "rgba": rgba}
-
-
-def cs_map_save(ctx, rgba, dem, export_dir, name, tags):
-    """CS Map の後半: GeoTIFF に保存し、来歴のメタデータ（tags）を書き込む。戻り値: path"""
-    from osgeo import gdal
-    from .terrain import result_writer as rw
-
-    ctx.check()
-    ctx.report("Saving CS MAP...")
-    ctx.created_files.append(os.path.join(export_dir, f"{name}.tif"))
-    path = rw.save_rgba_raster(rgba, dem.gt, dem.crs_wkt, export_dir, name, overwrite=True)
-    if not os.path.exists(path) or os.path.getsize(path) <= 0:
-        raise DemFetchError(f"CS MAP export error: CS MAP file was not written: {path}")
-    # 失敗してもラスタ本体は書き出し済みなので、メタデータの失敗は無視する
-    try:
-        ds = gdal.Open(path, gdal.GA_Update)
-        if ds is not None:
-            for key, value in tags.items():
-                ds.SetMetadataItem(key, value)
-            ds.FlushCache()
-        ds = None
-    except Exception:  # nosec B110
-        pass
-    return path
-
+# ── 書き出し（VS → WODMI ZIP）──────────────────────────────────────
 
 def _next_wodmi_zip_path(zip_dir):
     """WODMI 用 ZIP の書き出し先（FOL_YYYYMMDD[_n]-all.zip）を新しく作る。(path, name)"""
@@ -817,6 +763,26 @@ _LAS_NOT_USED_README = (
 )
 
 
+def _zip_write_files(ctx, zf, files):
+    """files [(path, ZIP の中の名前)] を、進捗を伝え中止を確かめながら ZIP に入れる。"""
+    import zipfile
+    total = sum(os.path.getsize(path) for path, _name in files) or 1
+    done = 0
+    last = -1
+    for path, name in files:
+        info = zipfile.ZipInfo.from_file(path, name)
+        info.compress_type = zf.compression
+        with open(path, "rb") as src, zf.open(info, "w") as dst:
+            while chunk := src.read(1024 * 1024):
+                ctx.check()
+                dst.write(chunk)
+                done += len(chunk)
+                pct = int(done * 100 / total)
+                if pct != last:
+                    last = pct
+                    ctx.report(f"Creating ZIP… {pct}%", counting=True)
+
+
 def vs_resolve_ortho(ctx, codes, bbox=None):
     """VS の書き出しの前に、LP/Ortho のある年度を調べる。戻り値: {code: year}
     bbox（EPSG:6676）を渡すと、年度ごとのタイルの方式で範囲と重なるものだけを数える。"""
@@ -827,7 +793,7 @@ def vs_resolve_ortho(ctx, codes, bbox=None):
         return {}
     try:
         return resolve_years(codes, lp_type="Ortho", bbox=bbox, cancel_cb=ctx.cancelled,
-                             progress_cb=_cancel_aware_progress(ctx, "Checking Ortho… {done}/{total}"))
+                             progress_cb=_cancel_aware_progress(ctx, "Checking Ortho…"))
     except Cancelled:
         raise DemFetchCancelled()
     except NetworkError as e:
@@ -873,7 +839,15 @@ def vs_export_zip(ctx, resolved_ortho, tmp_dir, zip_dir, dtm_path, dsm_path,
             if len(ortho_tifs) == 1:
                 shutil.copy2(ortho_tifs[0], ortho_path)
             else:
-                merge_tifs(ortho_tifs, ortho_path)
+                def _merging(done):
+                    ctx.report(f"Merging Ortho… {int(done * 100)}%", counting=True)
+                    return not ctx.cancelled()
+
+                try:
+                    merge_tifs(ortho_tifs, ortho_path, progress_cb=_merging)
+                except Exception:
+                    ctx.check()  # 中止による失敗なら中止として扱う
+                    raise
 
     # ── ZIP 作成 ──────────────────────────────────────────────
     ctx.check()
@@ -883,11 +857,12 @@ def vs_export_zip(ctx, resolved_ortho, tmp_dir, zip_dir, dtm_path, dsm_path,
     ctx.created_files.append(zip_path)
     try:
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(dtm_path, "odm_dem/dtm.tif")
+            files = [(dtm_path, "odm_dem/dtm.tif")]
             if dsm_path:
-                zf.write(dsm_path, "odm_dem/dsm.tif")
+                files.append((dsm_path, "odm_dem/dsm.tif"))
             if ortho_path:
-                zf.write(ortho_path, "odm_orthophoto/odm_orthophoto.tif")
+                files.append((ortho_path, "odm_orthophoto/odm_orthophoto.tif"))
+            _zip_write_files(ctx, zf, files)
 
             # las_sources.json は「実LASの参照」だけでなく「FOL Export由来である
             # ことのマーカー」も兼ねる（webodm_importer側 asset_detector.is_fol_source
@@ -932,6 +907,8 @@ def vs_export_zip(ctx, resolved_ortho, tmp_dir, zip_dir, dtm_path, dsm_path,
                         json.dumps(las_sources, ensure_ascii=False, indent=2))
             zf.writestr("README_LAS_LINKS.txt",
                         "\n".join(readme_lines))
+    except DemFetchCancelled:
+        raise
     except Exception as e:
         raise DemFetchError(f"ZIP creation failed:\n{e}")
     ctx.check()
@@ -975,10 +952,11 @@ REMOTE_SOURCES = {
 _REMOTE_MAX_PIXELS = 100_000_000
 
 
-def _http_download(ctx, url, dest, timeout=180, accept=("tif",)):
+def _http_download(ctx, url, dest, timeout=180, accept=("tif",), progress_cb=None):
     """url を dest に保存する（64KB ごとに中止を確かめる）。
 
     Content-Type に accept のどれも含まれなければ（サービスのエラー応答など）DemFetchError。
+    progress_cb(downloaded) は 0.15 秒ごとに呼ぶ。
     """
     import urllib.request
     if not url.startswith("https://"):
@@ -986,12 +964,18 @@ def _http_download(ctx, url, dest, timeout=180, accept=("tif",)):
     req = urllib.request.Request(url, headers={"User-Agent": "Forestry Operations Lite (QGIS plugin)"})
     with urllib.request.urlopen(req, timeout=timeout) as r, open(dest, "wb") as f:  # nosec B310
         ctype = r.headers.get("Content-Type", "")
+        downloaded = 0
+        last = 0.0
         while True:
             ctx.check()
             chunk = r.read(65536)
             if not chunk:
                 break
             f.write(chunk)
+            downloaded += len(chunk)
+            if progress_cb is not None and time.monotonic() - last >= 0.15:
+                last = time.monotonic()
+                progress_cb(downloaded)
     if not any(a in ctype.lower() for a in accept):
         try:
             with open(dest, "rb") as f:
@@ -1000,6 +984,13 @@ def _http_download(ctx, url, dest, timeout=180, accept=("tif",)):
             head = ""
         what = "elevation data" if accept == ("tif",) else "the requested data"
         raise DemFetchError(f"⚠ The service returned an error instead of {what}: {head}")
+
+
+def _part_progress(ctx, text):
+    """区切って取るときの _http_download の progress_cb。text に MB を足して伝える。"""
+    def _cb(downloaded):
+        ctx.report(f"{text} ({downloaded / 1e6:.1f}MB)", counting=True)
+    return _cb
 
 
 def _snap_bbox(bbox, cell):
@@ -1027,7 +1018,7 @@ def _finish_mosaic(ctx, sources, out_dir, prefix, epsg, bbox=None, cell=None):
         raise DemFetchError("⚠ Could not combine the downloaded tiles.")
 
     def _cb(complete, _msg, _data):
-        ctx.report(f"Reading elevation data… {int(complete * 100)}%")
+        ctx.report(f"Reading elevation data… {int(complete * 100)}%", counting=True)
         return 0 if ctx.cancelled() else 1
 
     opts = dict(format="GTiff", creationOptions=["COMPRESS=DEFLATE", "TILED=YES", "BIGTIFF=IF_SAFER"],
@@ -1090,12 +1081,13 @@ def _fetch_ogc(ctx, spec, bbox, out_dir):
             for cx0, cx1 in xs:
                 ctx.check()
                 k += 1
-                ctx.report(f"Fetching {spec['label']}… {k}/{n}")
+                text = f"Fetching {spec['label']}… {k}/{n}"
+                ctx.report(text, counting=True)
                 url = spec["url"].format(
                     layer=spec["layer"], x0=cx0, y0=cy0, x1=cx1, y1=cy1,
                     w=int(round((cx1 - cx0) / cell)), h=int(round((cy1 - cy0) / cell)))
                 dest = os.path.join(parts_dir, f"part_{k:04d}.tif")
-                _http_download(ctx, url, dest)
+                _http_download(ctx, url, dest, progress_cb=_part_progress(ctx, text))
                 paths.append(dest)
         ctx.report("Combining…")
         return _finish_mosaic(ctx, paths, out_dir, spec["prefix"], spec["epsg"])
@@ -1584,8 +1576,8 @@ def _plan_nz(ctx, bbox, dem_spec, dsm_path, items, notes):
         cands.append((gap, -years[1], href, years, link.get("title", parts[2])))
     cands.sort()
     best = None
-    for i, (_gap, _ny, href, years, title) in enumerate(cands[:_NZ_MAX_COLLECTIONS]):
-        ctx.report(f"Checking Ortho {_years_text(years)}… ({i + 1}/{min(len(cands), _NZ_MAX_COLLECTIONS)})")
+    for _gap, _ny, href, years, title in cands[:_NZ_MAX_COLLECTIONS]:
+        ctx.report(f"Checking Ortho {_years_text(years)}…")
         try:
             col, tiles, cover = _nz_collection_cover(ctx, href, bbox)
         except DemFetchCancelled:
@@ -1695,8 +1687,8 @@ def remote_export_plan(ctx, dem_sentinel, dsm_sentinel, dtm_path, dsm_path):
         years = sorted(_IGN_ORTHO_YEARS,
                        key=(lambda y: (abs(y - dem_year), -y)) if dem_year else (lambda y: -y))
         best = (0.0, None)
-        for i, year in enumerate(years):
-            ctx.report(f"Checking Ortho {year}… ({i + 1}/{len(years)})")
+        for year in years:
+            ctx.report(f"Checking Ortho {year}…")
             cover = _ortho_cover(ctx, _IGN_ORTHO_WMS, f"ORTHOIMAGERY.ORTHOPHOTOS{year}", bbox)
             if cover > best[0]:
                 best = (cover, year)
@@ -1798,7 +1790,7 @@ def _fetch_ortho_cog(ctx, ortho, bbox, out_path):
             f"⚠ Ortho extent too large ({w_px:,} × {h_px:,} px at {cell} m). Zoom in and try again.")
 
     def _cb(complete, _msg, _data):
-        ctx.report(f"Fetching Ortho… {int(complete * 100)}%")
+        ctx.report(f"Fetching Ortho… {int(complete * 100)}%", counting=True)
         return 0 if ctx.cancelled() else 1
 
     gdal.SetThreadLocalConfigOption("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
@@ -1850,12 +1842,14 @@ def _fetch_ortho(ctx, ortho, bbox, out_path):
     parts = []
     for k, (cx0, cy0, cx1, cy1) in enumerate(cells, 1):
         ctx.check()
-        ctx.report(f"Fetching Ortho… {k}/{len(cells)}")
+        text = f"Fetching Ortho… {k}/{len(cells)}"
+        ctx.report(text, counting=True)
         w = int(round((cx1 - cx0) / cell))
         h = int(round((cy1 - cy0) / cell))
         url = ortho["url"].format(layer=ortho["layer"], x0=cx0, y0=cy0, x1=cx1, y1=cy1, w=w, h=h)
         jpg = os.path.join(parts_dir, f"ortho_part_{k:04d}.jpg")
-        _http_download(ctx, url, jpg, accept=("jpeg", "jpg"))
+        _http_download(ctx, url, jpg, accept=("jpeg", "jpg"),
+                       progress_cb=_part_progress(ctx, text))
         tif = os.path.join(parts_dir, f"ortho_part_{k:04d}.tif")
         if gdal.Translate(tif, jpg, outputBounds=[cx0, cy1, cx1, cy0], outputSRS=srs) is None:
             raise DemFetchError("⚠ Could not georeference the orthophoto.")
@@ -1865,7 +1859,7 @@ def _fetch_ortho(ctx, ortho, bbox, out_path):
     vrt = gdal.BuildVRT("", parts)
 
     def _cb(complete, _msg, _data):
-        ctx.report(f"Merging Ortho… {int(complete * 100)}%")
+        ctx.report(f"Merging Ortho… {int(complete * 100)}%", counting=True)
         return 0 if ctx.cancelled() else 1
 
     out = gdal.Translate(out_path, vrt, format="GTiff", callback=_cb,
@@ -1903,17 +1897,19 @@ def remote_export_zip(ctx, plan, tmp_dir, zip_dir, dtm_path, dsm_path):
     entries = {"odm_dem/dtm.tif"}
     try:
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(dtm_path, "odm_dem/dtm.tif")
+            files = [(dtm_path, "odm_dem/dtm.tif")]
             if dsm_path:
-                zf.write(dsm_path, "odm_dem/dsm.tif")
-                entries.add("odm_dem/dsm.tif")
+                files.append((dsm_path, "odm_dem/dsm.tif"))
             if ortho_path:
-                zf.write(ortho_path, "odm_orthophoto/odm_orthophoto.tif")
-                entries.add("odm_orthophoto/odm_orthophoto.tif")
+                files.append((ortho_path, "odm_orthophoto/odm_orthophoto.tif"))
+            _zip_write_files(ctx, zf, files)
+            entries.update(name for _path, name in files)
             # FOL 由来の印（点群は使わないので空）— vs_export_zip の説明を参照
             zf.writestr("las_sources.json", json.dumps({"las": []}, indent=2))
             zf.writestr("README_LAS_LINKS.txt", "\n".join(_LAS_NOT_USED_README))
             zf.writestr("DATA_SOURCES.txt", _data_sources_text(plan, entries))
+    except DemFetchCancelled:
+        raise
     except Exception as e:
         raise DemFetchError(f"ZIP creation failed:\n{e}")
     ctx.check()

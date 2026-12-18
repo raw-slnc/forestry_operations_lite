@@ -244,6 +244,7 @@ class RecoveryAndRecordTests(unittest.TestCase):
             dummy.chkStability.isChecked.return_value = False
             dummy.chkValley.isChecked.return_value = False
             dummy.chkOverwrite.isChecked.return_value = True
+            dummy.chkSnapLastRun.isChecked.return_value = False
             dummy.cmbAreaLimit.currentData.return_value = None
             dummy._terrain_loader = raster(np.full((8, 8), 100.))
             dummy._terrain_output_dir.return_value = folder

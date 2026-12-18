@@ -11,7 +11,6 @@ from qgis.core import (
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
     QgsLayerTreeGroup,
-    QgsMapLayer,
     QgsPointXY,
     QgsProject,
     QgsRasterLayer,
@@ -20,11 +19,35 @@ from qgis.core import (
 )
 from qgis.gui import QgsMapCanvas, QgsMapTool, QgsMapToolPan
 
+from .job_busy_text import BusyText
 from .ui_fonts import use_plugin_font
 
 FORM_CLASS, _ = uic.loadUiType(
     os.path.join(os.path.dirname(__file__), "forestry_operations_lite_dockwidget_base.ui")
 )
+
+
+_SCIPY_PRELOAD_STARTED = False
+
+
+def _preload_scipy_ndimage():
+    """scipy.ndimage を裏で先に読み込む（1回だけ）。
+
+    解析の最初の段階で初めて読み込むと、Windows では起動後1回目に約2秒
+    止まって見えたため。読み込めなくても何もしない（解析側で扱う）。
+    """
+    global _SCIPY_PRELOAD_STARTED
+    if _SCIPY_PRELOAD_STARTED or "scipy.ndimage" in sys.modules:
+        return
+    _SCIPY_PRELOAD_STARTED = True
+    import threading
+
+    def _load():
+        try:
+            import scipy.ndimage  # noqa: F401
+        except Exception:  # nosec B110  無ければ解析側の扱いに任せる
+            pass
+    threading.Thread(target=_load, name="FOL scipy preload", daemon=True).start()
 
 
 class _DsmPreparationCancelled(Exception):
@@ -37,6 +60,7 @@ class _DsmPreparationCancelled(Exception):
 # 経過から推定し直す。
 _ANALYSIS_STAGE_WEIGHTS = {
     "prep":         0.25,  # 斜度・SHC・陰影・標高の計算と保存
+    "cs":           0.6,   # CS Map / CS Valley（チェックしたときだけ）
     "routing":      0.7,   # D8 流向・集水
     "stability":    2.3,   # FS ＋ 不安定域のポリゴン化
     "valley":       0.5,   # TWI ＋ 沢地形のポリゴン化（D8）
@@ -162,16 +186,16 @@ class _AnalysisProgress:
 
 _RESAMPLE_THRESHOLD = 0.2   # これより細かい解像度（m）は自動リサンプル対象
 _RESAMPLE_TARGET    = 0.5   # リサンプル後の解像度（m）
-# CS Map Export 専用のリサンプル閾値。CS 立体図は微地形の描出が目的なので、
-# 解析（0.2m）より低い 0.1m まではネイティブ解像度を保持する。
-_CS_MAP_RESAMPLE_THRESHOLD = 0.1
-
-# CS Map はバックグラウンド（ベースマップの追加情報）用途のため、専用グループに
-# まとめ、GPKG/SHPベクタレイヤー（またはそれを含む最上位グループ）の直後（＝真下）
-# に配置する。raster_loader プラグインの配置ロジックを踏襲。
-_CS_MAP_GROUP_NAME = "FOL_CSMap"
-_CS_MAP_GROUP_MARKER_KEY = "fol_csmap_managed_group"
-_CS_MAP_VECTOR_ANCHOR_EXTS = (".gpkg", ".shp")
+# CS Map / CS Valley は解析のときに作り、解析フォルダに入る。プロジェクトには
+# 入れず、プラグインが持つレイヤーとしてプレビューのベースマップにだけ使う。
+# Layer Settings の選択肢ではこの前置き＋種類で表し、選んでいる解析のものを
+# 指す（解析を切り替えると、その解析のものに入れ替わる）。
+_CS_MAP_CHOICE_PREFIX = "fol_csmap:"
+# 種類 → (解析フォルダのファイル名, 選択肢・レイヤーの名前)
+_CS_PRODUCTS = {
+    "cs_map": ("cs_map.tif", "CS Map"),
+    "cs_valley": ("cs_valley.tif", "CS Valley"),
+}
 
 
 def _resample_dem(src, target_cell_size=_RESAMPLE_TARGET):
@@ -1678,6 +1702,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._show_dem_dsm_coverage("dem")
         self._sync_dem_ready_state()
         self._set_coverage_suppressed(loader is None)
+        self._update_snap_state()
 
     @property
     def _dsm_loader(self):
@@ -1700,6 +1725,35 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if changed:
             self._refresh_chosen_coverage()
             self._update_preview_title()
+
+    # 選んでいる解析（番号か archive/<名前>）。変わったら、Layer Settings の
+    # CS Map / CS Valley をその解析のものにする（切り替えの処理が終わってから）。
+    @property
+    def _active_analysis_key(self):
+        return getattr(self, "_active_analysis_key_value", None)
+
+    @_active_analysis_key.setter
+    def _active_analysis_key(self, key):
+        changed = key != getattr(self, "_active_analysis_key_value", None)
+        self._active_analysis_key_value = key
+        if not changed:
+            return
+        timer = getattr(self, "_cs_choices_timer", None)
+        if timer is None:
+            timer = self._cs_choices_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setInterval(0)
+            timer.timeout.connect(self._sync_cs_choices)
+        timer.start()
+
+    def _sync_cs_choices(self):
+        # 選択肢が前の解析のままのとき、または CS Map / CS Valley を選んでいる
+        # （覚えている）ときは、選択肢を作り直して描き直す（描くファイルが変わる）
+        selected = any((c.currentData() or "").startswith(_CS_MAP_CHOICE_PREFIX)
+                       for c in (self.cmbBackgroundLayer, self.cmbTileLayer))
+        if (selected or self._cs_wanted
+                or getattr(self, "_cs_choices_key", None) != self._active_analysis_key):
+            self._refresh_layer_combos()
 
     @property
     def _dsm_path(self):
@@ -1727,6 +1781,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
 
         - 解析（番号のフォルダ・Named Export）が増えた・減ったときは、一覧を
           作り直して整理する（選んでいる解析はそのまま）。
+        - 選んでいる解析の CS Map / CS Valley を手で消したときは、Layer Settings の
+          選択肢を作り直す。
         - 範囲表示は設定中の DEM/DSM に合わせる。
         取得・解析・書き出しの途中は、作りかけのファイルを消さないよう何もしない。
         """
@@ -1742,6 +1798,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                        [self._archive_key(name) for name in self._scan_archives()])
         except Exception:  # nosec B110  読めないときは一覧に触らない
             on_disk = None
+        # 解析の CS Map / CS Valley を手で消したときは、Layer Settings の選択肢を作り直す
+        if self._cs_map_choices_changed():
+            self._refresh_layer_combos()
         if on_disk is not None and on_disk != self._analysis_combo_entries():
             self._refresh_analysis_combo(select_latest=False)
             return  # 範囲の読み直しも済んでいる
@@ -1847,14 +1906,13 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._dem_job_ctx = None      # その取得の後処理に要る値（dict）
         self._side_jobs = {}          # 書き出し等のワーカー {name: ctx}（CS Map / VS / 背景地形）
 
-        self._syncing = False
-        self._initializing = True     # 起動完了まで preview→main 同期をブロック
+        self._initializing = True     # 起動時の表示が整うまで True
         self._elev_tile_cache = {}    # {(url_template, zoom, x, y): QImage}
         self._map_locked = False          # 地図ロック状態
         self._lock_analysis_extent = None # ロック時の解析範囲（QgsRectangle）
+        self._analysis_combo_change = None  # コンボの操作 (前の解析, 切り替わったか)
         self._locked_tool = None          # LockedMapTool インスタンス
         self._pending_apply_layer_display = False
-        self._preview_has_layers = False
         self._post_init_scheduled = False
         self._terrain_project_update_depth = 0
         self._apply_japanese_base_labels()
@@ -1875,7 +1933,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._refresh_analysis_combo(select_latest=False)
         # Named Export から解析番号へ戻るときの、解析番号の表示の設定（初めは開いたときのもの）
         self._run_display_snapshot = self._run_display_snapshot_data()
-        self._update_cs_map_export_state()
+        self._update_cs_products_state()
 
     def changeEvent(self, event):
         """ネイティブの最大化/復元（タイトルバーの最大化ボタン・ダブルクリック）
@@ -2080,6 +2138,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         preview_layout = QtWidgets.QVBoxLayout(self.grpPreviewCanvas)
         self.preview_canvas = QgsMapCanvas(self)
         self.preview_canvas.setCanvasColor(Qt.GlobalColor.white)
+        # 並列描画とレイヤー画像の使い回し（QgsMapCanvas の既定はどちらもオフ）。
+        # 使い回すので、レイヤーの見た目を変えたら triggerRepaint() が要る。
+        self.preview_canvas.setParallelRenderingEnabled(True)
+        self.preview_canvas.setCachingEnabled(True)
         self.preview_canvas.setSizePolicy(
             QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Expanding
         )
@@ -2221,42 +2283,56 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         layer_layout.addWidget(self.btnRefreshLayerList,        3, 0, 1, 2)
         layer_layout.setColumnStretch(1, 1)
 
-        # ── CS-style terrain visualization export ────────────────────────
-        self.grpCsMapExport = QtWidgets.QGroupBox("CS Map Export")
-        cs_export_layout = QtWidgets.QVBoxLayout(self.grpCsMapExport)
-        cs_export_layout.setContentsMargins(8, 4, 8, 6)
-        cs_export_layout.setSpacing(4)
-        self.btnCsMapExport = QtWidgets.QPushButton("Run Export")
-        self.btnCsMapExport.setToolTip("Load DEM to enable CS MAP export")
-        cs_export_layout.addWidget(self.btnCsMapExport)
-        cs_opt_row = QtWidgets.QHBoxLayout()
-        cs_opt_row.setSpacing(6)
+        # ── CS Map / CS Valley（解析のときに作る。解析フォルダに入る）────────
+        self.grpCsProducts = QtWidgets.QGroupBox("CS Map Products")
+        # 余白・並べ方は Background Terrain Products と同じにして、チェックの位置を揃える
+        cs_lay = QtWidgets.QVBoxLayout(self.grpCsProducts)
+        self.chkCsMap = QtWidgets.QCheckBox("CS Map")
+        self.chkCsMap.setToolTip(
+            "Create a CS-style terrain map on Run Analysis, from the analysis DEM. "
+            "It is kept with the analysis run.")
+        self.chkCsValley = QtWidgets.QCheckBox("CS Valley")
+        self.chkCsValley.setToolTip(
+            "Create the CS Map with only its valleys kept (the rest stays faint) "
+            "on Run Analysis. It is kept with the analysis run.")
+        cs_row1 = QtWidgets.QHBoxLayout()
+        cs_row1.addWidget(self.chkCsMap)
+        cs_row1.addWidget(self.chkCsValley)
+        cs_lay.addLayout(cs_row1)
         self.chkCsMapAddTile = QtWidgets.QCheckBox("Set As Layer")
         self.chkCsMapAddTile.setChecked(True)
         self.chkCsMapAddTile.setToolTip(
-            "Replace the current Layer Settings > Tile Layer selection with "
-            "this export and show it immediately. The export is added to "
-            "QGIS either way; this only controls the Tile Layer slot."
+            "After Run Analysis, set the new CS Map or CS Valley as Layer Settings > Tile Layer\n"
+            "and show it in the preview. It is not added to the QGIS layers or the main map.")
+        self.chkCsPreferValley = QtWidgets.QCheckBox("Prefer CS Valley")
+        self.chkCsPreferValley.setToolTip(
+            "When both are created, Set As Layer uses CS Valley instead of CS Map.")
+        cs_row2 = QtWidgets.QHBoxLayout()
+        cs_row2.addWidget(self.chkCsMapAddTile)
+        cs_row2.addWidget(self.chkCsPreferValley)
+        cs_lay.addLayout(cs_row2)
+        self.lblCsProductsNote = QtWidgets.QLabel(
+            "Created on Run Analysis only when checked, and kept with the run. "
+            "Choose them in Layer Settings; they follow the selected analysis. "
+            "Not available for 5 m or coarser DEMs."
         )
-        self.chkCsMapOverwriteSameLoc = QtWidgets.QCheckBox("Overwrite Same Location")
-        self.chkCsMapOverwriteSameLoc.setChecked(True)
-        self.chkCsMapOverwriteSameLoc.setToolTip(
-            "Re-exporting the same area/extent replaces the previous CS MAP "
-            "file for that location. Unchecked, each re-export of that same "
-            "location is kept as a separate file instead. Exports covering "
-            "a different area are never affected either way."
+        self.lblCsProductsNote.setWordWrap(True)
+        self.lblCsProductsNote.setStyleSheet("color:#888;font-size:8pt;")
+        # 説明文は Data Setup / Tips と同じ開閉式（毎回閉じた状態で始める）。
+        # about のリンクは閉じていても見えるよう、外に置く。
+        self.btnCsNotes = QtWidgets.QPushButton("▶  Notes")
+        self.btnCsNotes.setCheckable(True)
+        self.btnCsNotes.setChecked(False)
+        self.btnCsNotes.setStyleSheet(
+            "QPushButton { text-align:left; padding:4px 6px; font-size:8pt; "
+            "background:#e8e8e8; border:1px solid #ccc; border-radius:3px; }"
+            "QPushButton:checked { background:#d0d8e8; }"
         )
-        cs_opt_row.addWidget(self.chkCsMapAddTile)
-        cs_opt_row.addWidget(self.chkCsMapOverwriteSameLoc)
-        cs_export_layout.addLayout(cs_opt_row)
-        self.progressCsMapExport = QtWidgets.QProgressBar()
-        self.progressCsMapExport.setRange(0, 0)
-        self.progressCsMapExport.setVisible(False)
-        cs_export_layout.addWidget(self.progressCsMapExport)
-        self.lblCsMapExportStatus = QtWidgets.QLabel("")
-        self.lblCsMapExportStatus.setWordWrap(True)
-        self.lblCsMapExportStatus.setStyleSheet("color:#555;font-size:8pt;")
-        cs_export_layout.addWidget(self.lblCsMapExportStatus)
+        cs_lay.addWidget(self.btnCsNotes)
+        self._csNotesBody = QtWidgets.QWidget()
+        cs_notes_lay = QtWidgets.QVBoxLayout(self._csNotesBody)
+        cs_notes_lay.setContentsMargins(0, 0, 0, 0)
+        cs_notes_lay.addWidget(self.lblCsProductsNote)
         self.lblCsMapDataNote = QtWidgets.QLabel(
             "Assumes a LiDAR-grade DEM. Photogrammetric (WebODM) DTM has low "
             "ground-surface accuracy, especially under canopy — prefer "
@@ -2264,7 +2340,14 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         )
         self.lblCsMapDataNote.setWordWrap(True)
         self.lblCsMapDataNote.setStyleSheet("color:#8a6d00;font-size:8pt;")
-        cs_export_layout.addWidget(self.lblCsMapDataNote)
+        cs_notes_lay.addWidget(self.lblCsMapDataNote)
+        self._csNotesBody.setVisible(False)
+        cs_lay.addWidget(self._csNotesBody)
+
+        def _toggle_cs_notes(checked):
+            self.btnCsNotes.setText(("▼" if checked else "▶") + "  Notes")
+            self._csNotesBody.setVisible(checked)
+        self.btnCsNotes.toggled.connect(_toggle_cs_notes)
         self.lblCsMapAbout = QtWidgets.QLabel(
             '<a href="cs_style_about">about CS-style terrain visualization</a>'
         )
@@ -2274,7 +2357,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         )
         self.lblCsMapAbout.setOpenExternalLinks(False)
         self.lblCsMapAbout.setAlignment(Qt.AlignmentFlag.AlignRight)
-        cs_export_layout.addWidget(self.lblCsMapAbout)
+        cs_lay.addWidget(self.lblCsMapAbout)
 
         # ── 地表データ（tabDataSettings へ）──────────────────────────────
         self.grpDem = QtWidgets.QGroupBox("Terrain Data")
@@ -2408,8 +2491,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         ds_layout.addWidget(self.grpDem)
         ds_layout.addWidget(self.grpVsExport)
         ds_layout.addWidget(self.grpTerrainBg)
+        ds_layout.addWidget(self.grpCsProducts)
         ds_layout.addWidget(self.grpLayers)
-        ds_layout.addWidget(self.grpCsMapExport)
 
         self.grpScipy = QtWidgets.QGroupBox(
             "scipy required (Flow Buffer / SHC)"
@@ -2585,6 +2668,24 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         dm_row1.addWidget(self.btnRefreshAnalysis)
         # 選んだ解析をプロジェクトへ書き出すボタンは、選択欄・更新ボタンのすぐ右
         dm_row1.addWidget(self.btnExport)
+        # 本体地図との位置合わせ（押したときだけ）。アイコンは QGIS の印刷
+        # レイアウトの「地図アイテムと本体地図を合わせる」ボタンと同じ組。
+        self.btnPreviewFromMain = QtWidgets.QToolButton()
+        self.btnPreviewFromMain.setIcon(
+            QgsApplication.getThemeIcon("/mActionSetToCanvasExtent.svg"))
+        self.btnPreviewFromMain.setToolTip(
+            "Set the preview to the QGIS main map's centre and scale.\n"
+            "Not available while Lock Map is on.")
+        self.btnMainFromPreview = QtWidgets.QToolButton()
+        self.btnMainFromPreview.setIcon(
+            QgsApplication.getThemeIcon("/mActionViewExtentInCanvas.svg"))
+        self.btnMainFromPreview.setToolTip(
+            "Set the QGIS main map to the preview's centre and scale.")
+        for _btn in (self.btnPreviewFromMain, self.btnMainFromPreview):
+            _btn.setAutoRaise(True)
+            _btn.setFixedHeight(self.btnExport.sizeHint().height())
+            _btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            dm_row1.addWidget(_btn)
         dm_row1.addSpacing(20)
         dm_row1.addWidget(self.lblLoadStatus, 1)
         dm_vlay.addLayout(dm_row1)
@@ -2741,6 +2842,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._named_export_layers = {}
         self._active_analysis_key = None
         self._orig_base_opacity = {}       # layer_id → 元 opacity（Layer Settings 選択レイヤーの復元用）
+        self._cs_map_layers = {}           # パス → プロジェクトに入れない CS Map / CS Valley のレイヤー
+        self._cs_wanted = {}               # 今の解析に無い、選んでいた CS Map / CS Valley
 
         # --- 解析種別 ---
         grpTypes = QtWidgets.QGroupBox("Analysis Types")
@@ -2770,13 +2873,13 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self.spinMSat   = QtWidgets.QDoubleSpinBox()
         self.spinMSat.setRange(0, 1);    self.spinMSat.setValue(0.5); self.spinMSat.setSingleStep(0.1)
         self.spinFsThresh = QtWidgets.QDoubleSpinBox()
-        self.spinFsThresh.setRange(0.5, 3.0); self.spinFsThresh.setValue(1.2); self.spinFsThresh.setSingleStep(0.1)
+        self.spinFsThresh.setRange(1.0, 3.0); self.spinFsThresh.setValue(1.2); self.spinFsThresh.setSingleStep(0.1)
         _ps_defs = [
             ("内部摩擦角 φ'",       "Friction angle φ'",  self.spinPhiDeg,   "Loam: 30–35°, gravel mix: 38°+"),
             ("粘着力 c'",            "Cohesion c'",         self.spinCKpa,     "Sandy young forest: 0, gravelly loam: 5 kPa"),
             ("土壌深度 z",           "Soil depth z",        self.spinZm,       "Depth to hard layer (change in color/hardness/grain size)"),
             ("飽和率 m",             "Saturation m",        self.spinMSat,     "0–1  (0=dry, 0.5=half-saturated, 1=fully saturated)"),
-            ("FS 閾値（要注意以下）", "FS threshold",        self.spinFsThresh, "0.5–3.0  (caution ≤1.5, danger ≤1.0)"),
+            ("FS 閾値（要注意以下）", "FS threshold",        self.spinFsThresh, "1.0–3.0  (caution ≤1.5, danger ≤1.0)"),
         ]
         for i, (ja, en, w, hint) in enumerate(_ps_defs):
             row = i * 2
@@ -3012,7 +3115,24 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         out_lay.addWidget(self.lblOutDir)
         self.chkOverwrite = QtWidgets.QCheckBox("Overwrite existing files")
         self.chkOverwrite.setChecked(True)
-        out_lay.addWidget(self.chkOverwrite)
+        # 上書きする解析と同じ DEM のときだけ出す。オンにすると前回の計算範囲で
+        # 計算し、変わらない結果は計算し直さずに使う（毎回オフで始める）。
+        self.chkSnapLastRun = QtWidgets.QCheckBox("Snap to Last Run")
+        # 長い1行は画面からはみ出すので、短い行に分ける（HTML の部分は折り返される）
+        self.chkSnapLastRun.setToolTip(
+            "<p><b>Analyse the same area as the run being overwritten.</b></p>"
+            "<p>Shown only when that run used the same DEM.<br>"
+            "Ticking it shows that area and turns Lock Map off.<br>"
+            "Resizing the window keeps the area;<br>"
+            "moving or zooming the preview unticks it.<br>"
+            "Results whose settings have not changed<br>"
+            "are reused instead of calculated again.</p>")
+        self.chkSnapLastRun.setVisible(False)
+        _ow_row = QtWidgets.QHBoxLayout()
+        _ow_row.addWidget(self.chkOverwrite)
+        _ow_row.addWidget(self.chkSnapLastRun)
+        _ow_row.addStretch(1)
+        out_lay.addLayout(_ow_row)
         # 高さは他のボタン（Export 等）と同じ標準の高さにする
         self.btnRunAnalysis = QtWidgets.QPushButton("Run Analysis")
         out_lay.addWidget(self.btnRunAnalysis)
@@ -3100,7 +3220,6 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self.btnOpenWodmi.clicked.connect(self._on_open_wodmi)
         self.btnVsCancel.clicked.connect(self._on_vs_cancel)
         self.btnRunAnalysis.clicked.connect(self._run_terrain_analysis)
-        self.btnCsMapExport.clicked.connect(self._on_cs_map_export_clicked)
         self.lblCsMapAbout.linkActivated.connect(self._show_cs_map_about)
         self.btnExport.clicked.connect(self._on_export_clicked)
         self.btnStopAnalysis.clicked.connect(self._on_stop_analysis)
@@ -3123,8 +3242,15 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             _sp.valueChanged.connect(
                 lambda val, k=_key: self._on_key_opacity_changed(k, val)
             )
-        self.cmbAnalysisNumber.currentIndexChanged.connect(self._on_analysis_number_changed)
+        self.cmbAnalysisNumber.currentIndexChanged.connect(self._on_analysis_combo_changed)
         self.cmbAnalysisNumber.activated.connect(self._on_analysis_combo_activated)
+        self.chkOverwrite.toggled.connect(self._update_snap_state)
+        self.chkSnapLastRun.toggled.connect(self._on_snap_toggled)
+        # 利用者が選び直したら、今の解析に無くて覚えていた CS Map / CS Valley は忘れる
+        self.cmbBackgroundLayer.activated.connect(
+            lambda *_: self._cs_wanted.pop("bg_layer_id", None))
+        self.cmbTileLayer.activated.connect(
+            lambda *_: self._cs_wanted.pop("tile_layer_id", None))
         self.btnRefreshAnalysis.clicked.connect(self._refresh_analysis_combo)
         self.btnFilterWetland.clicked.connect(lambda: self._toggle_filter("wetland"))
         self.btnFilterFlow.clicked.connect(lambda: self._toggle_filter("flow"))
@@ -3140,6 +3266,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         )
         self.cmbTileLayer.currentIndexChanged.connect(lambda *_: self.apply_layer_display())
         self.cmbGpkgLayer.currentIndexChanged.connect(lambda *_: self.apply_layer_display())
+
         self.spinTileOpacity.valueChanged.connect(lambda *_: self.apply_layer_display())
         self.spinGpkgOpacity.valueChanged.connect(lambda *_: self.apply_layer_display())
         self.spinBgOpacity.valueChanged.connect(lambda *_: self.apply_layer_display())
@@ -3149,6 +3276,26 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
 
     def _refresh_layer_combos(self, *args):
         del args
+        self._update_layer_combo_items()
+        # ここでは保存済み設定への復元はしない（今のレイヤーツリーをそのまま反映する
+        # だけにする）。復元まで行うと、選択直後にRefreshを押した際、保存タイミング
+        # 次第で無関係な過去の保存値に戻ることがあり紛らわしい（ユーザー指摘）。
+        # プロジェクトを開いた直後の復元は _on_project_read 側で別途明示的に行う。
+        if getattr(self, "_terrain_project_update_depth", 0) > 0:
+            self._preview_debug_log(
+                "refresh_layer_combos.defer_apply",
+                depth=self._terrain_project_update_depth,
+            )
+            return
+        if self.preview_canvas is not None:
+            if self.preview_canvas.width() == 0 or self.preview_canvas.height() == 0:
+                self._pending_apply_layer_display = True
+            else:
+                self.apply_layer_display()
+
+    def _update_layer_combo_items(self):
+        """Layer Settings の選択肢を今のレイヤーツリー（と選んでいる解析の CS Map /
+        CS Valley）に合わせる。描き直しはしない。"""
         bg_data = [("None", "")]
         tile_data = [("None", "")]
         gpkg_data = [("None", "")]
@@ -3169,24 +3316,28 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 tile_data.append((layer.name(), layer.id()))
             elif layer.type() == layer.VectorLayer:
                 gpkg_data.append((layer.name(), layer.id()))
-        self._set_combo_data(self.cmbBackgroundLayer, bg_data)
-        self._set_combo_data(self.cmbTileLayer, tile_data)
+        # 選んでいる解析の CS Map / CS Valley は、プロジェクトのレイヤーにせず
+        # 選択肢として後ろに並べる
+        cs_products = self._cs_map_choices()
+        bg_data.extend(cs_products)
+        tile_data.extend(cs_products)
+        self._cs_choices_key = getattr(self, "_active_analysis_key", None)
+        wanted = getattr(self, "_cs_wanted", None)
+        if wanted is None:
+            wanted = self._cs_wanted = {}
+        for combo, key, data in ((self.cmbBackgroundLayer, "bg_layer_id", bg_data),
+                                 (self.cmbTileLayer, "tile_layer_id", tile_data)):
+            current = combo.currentData() or ""
+            values = [v for _t, v in data]
+            # 選んでいた CS Map / CS Valley が今の解析に無いときは覚えておき、
+            # それがある解析に戻ったら選び直す（利用者が他を選んだら忘れる）
+            if current.startswith(_CS_MAP_CHOICE_PREFIX) and current not in values:
+                wanted[key] = current
+            self._set_combo_data(combo, data)
+            if not combo.currentData() and wanted.get(key) in values:
+                with QSignalBlocker(combo):
+                    combo.setCurrentIndex(values.index(wanted[key]))
         self._set_combo_data(self.cmbGpkgLayer, gpkg_data)
-        # ここでは保存済み設定への復元はしない（今のレイヤーツリーをそのまま反映する
-        # だけにする）。復元まで行うと、選択直後にRefreshを押した際、保存タイミング
-        # 次第で無関係な過去の保存値に戻ることがあり紛らわしい（ユーザー指摘）。
-        # プロジェクトを開いた直後の復元は _on_project_read 側で別途明示的に行う。
-        if getattr(self, "_terrain_project_update_depth", 0) > 0:
-            self._preview_debug_log(
-                "refresh_layer_combos.defer_apply",
-                depth=self._terrain_project_update_depth,
-            )
-            return
-        if self.preview_canvas is not None:
-            if self.preview_canvas.width() == 0 or self.preview_canvas.height() == 0:
-                self._pending_apply_layer_display = True
-            else:
-                self.apply_layer_display()
 
     @staticmethod
     def _set_combo_data(combo, data):
@@ -3266,62 +3417,73 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._sync_remote_coverage_exclusions()
 
     def _setup_canvas_sync(self):
+        """本体地図との位置合わせをつなぐ。
+
+        範囲は常時は連動させない（動かすたびに地図を 2 枚描いて重くなる）。
+        ボタンを押したときだけ合わせる。座標系だけは本体地図に追従する。
+        """
         if self.iface is not None:
-            self.iface.mapCanvas().extentsChanged.connect(self._on_main_canvas_changed)
-        self.preview_canvas.extentsChanged.connect(self._on_preview_canvas_changed)
+            self.iface.mapCanvas().destinationCrsChanged.connect(self._on_main_crs_changed)
         self.preview_canvas.extentsChanged.connect(self._update_preview_status)
-        self._on_main_canvas_changed()
+        self.preview_canvas.extentsChanged.connect(self._on_preview_extent_for_snap)
+        self.btnPreviewFromMain.clicked.connect(self._on_preview_from_main_clicked)
+        self.btnMainFromPreview.clicked.connect(self._sync_preview_to_main)
+        self._sync_main_to_preview()
+
+    def _on_preview_from_main_clicked(self):
+        self._sync_main_to_preview()
 
     def _sync_main_to_preview(self, force=False):
-        if self._syncing or self.preview_canvas is None or self.iface is None:
+        """プレビューを本体地図の座標系・中心・縮尺に合わせる（1 回だけ）。"""
+        if self.preview_canvas is None or self.iface is None:
             return
         if self._map_locked and not force:
-            return  # ロック中はメイン→プレビュー同期をスキップ
+            return  # ロック中はプレビューを動かさない
         if self.preview_canvas.width() == 0 or self.preview_canvas.height() == 0:
             return  # 0px キャンバスへの zoom 操作は内部状態を壊すためスキップ
-        self._syncing = True
-        self.preview_canvas.blockSignals(True)
-        try:
-            main = self.iface.mapCanvas()
-            self.preview_canvas.setDestinationCrs(main.mapSettings().destinationCrs())
-            self.preview_canvas.setCenter(main.center())
-            self.preview_canvas.zoomScale(main.scale())
-            self.preview_canvas.refresh()
-        finally:
-            self.preview_canvas.blockSignals(False)
-            self._syncing = False
+        main = self.iface.mapCanvas()
+        self.preview_canvas.setDestinationCrs(main.mapSettings().destinationCrs())
+        current = self.preview_canvas.extent()
+        if current.isEmpty() or not current.isFinite():
+            # 範囲が未設定のままの setCenter()+zoomScale() は NaN になるので、
+            # 先に範囲を直接入れる
+            self.preview_canvas.setExtent(main.extent())
+        self.preview_canvas.setCenter(main.center())
+        self.preview_canvas.zoomScale(main.scale())
+        self.preview_canvas.refresh()
         self._update_preview_status()
 
-    def _on_main_canvas_changed(self):
-        self._sync_main_to_preview(force=False)
-
-    def _on_preview_canvas_changed(self):
-        if self._initializing or self._syncing or self.preview_canvas is None:
+    def _sync_preview_to_main(self):
+        """本体地図をプレビューの中心・縮尺に合わせる（1 回だけ）。"""
+        if self.preview_canvas is None or self.iface is None:
             return
-        if self._map_locked:
-            return  # ロック中はプレビュー→メイン同期しない
         if self.preview_canvas.extent().isEmpty():
-            return  # 空範囲はメインへ同期しない（1:1 への巻き込み防止）
-        _cx = self.preview_canvas.center().x()
-        _cy = self.preview_canvas.center().y()
-        if _cx != _cx or _cy != _cy:
-            return  # NaN 座標はメインへ同期しない（NaN != NaN が True になる性質を利用）
-        if not getattr(self, "_preview_has_layers", False):
-            return  # 表示レイヤがない場合はメインを動かさない
-        if self.iface is None:
-            return
-        self._syncing = True
-        try:
-            main = self.iface.mapCanvas()
-            main.setCenter(self.preview_canvas.center())
-            main.zoomScale(self.preview_canvas.scale())
-            main.refresh()
-        finally:
-            self._syncing = False
+            return  # 空範囲は本体地図へ渡さない（1:1 への巻き込み防止）
+        center = self.preview_canvas.center()
+        if center.x() != center.x() or center.y() != center.y():
+            return  # NaN 座標は渡さない（NaN != NaN が True になる性質を利用）
+        main = self.iface.mapCanvas()
+        main.setCenter(center)
+        main.zoomScale(self.preview_canvas.scale())
+        main.refresh()
 
-    def _get_analysis_extent(self):
-        """現在の解析番号で表示中レイヤの範囲を返す。なければ None。"""
-        analysis_number = self.cmbAnalysisNumber.currentData()
+    def _on_main_crs_changed(self):
+        """本体地図の座標系が変わったら、見ている場所のままプレビューも変える。"""
+        if self.preview_canvas is None or self.iface is None:
+            return
+        crs = self.iface.mapCanvas().mapSettings().destinationCrs()
+        if not crs.isValid() or crs == self.preview_canvas.mapSettings().destinationCrs():
+            return
+        self.preview_canvas.setDestinationCrs(crs)  # 範囲は QGIS が変換する
+        if self._map_locked and self._lock_analysis_extent is not None:
+            self._lock_analysis_extent = self._get_analysis_extent()
+        self.preview_canvas.refresh()
+        self._update_preview_status()
+
+    def _get_analysis_extent(self, analysis_number=None):
+        """解析（省略時は選択中）のファイルの範囲をキャンバス座標系で返す。なければ None。"""
+        if analysis_number is None:
+            analysis_number = self.cmbAnalysisNumber.currentData()
         if not analysis_number:
             return None
         out_dir = self._terrain_output_dir()
@@ -3358,7 +3520,11 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 ds = None
                 if r.isEmpty():
                     continue
-                ext = r if ext is None else ext.combineExtentWith(r)
+                # combineExtentWith は自分を広げるだけで何も返さない（None）
+                if ext is None:
+                    ext = QgsRectangle(r)
+                else:
+                    ext.combineExtentWith(r)
             elif fname.endswith(".gpkg"):
                 ds = ogr.Open(fpath)
                 if ds is None:
@@ -3379,7 +3545,11 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                     except Exception:  # nosec B110
                         pass
                     if not r.isEmpty():
-                        ext = r if ext is None else ext.combineExtentWith(r)
+                        # combineExtentWith は自分を広げるだけで何も返さない（None）
+                        if ext is None:
+                            ext = QgsRectangle(r)
+                        else:
+                            ext.combineExtentWith(r)
                 ds = None
         return ext
 
@@ -3410,21 +3580,12 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     def _on_map_lock_toggled(self, checked):
         """地図ロックチェックボックスの切り替えハンドラ。"""
         self._map_locked = checked
+        self.btnPreviewFromMain.setEnabled(not checked)
         self._apply_map_lock(checked)
-        if not checked and self.iface is not None and self.preview_canvas is not None:
-            # ロック解除時：一度だけメインキャンバスをプレビューに同期
-            self._syncing = True
-            try:
-                main = self.iface.mapCanvas()
-                main.setCenter(self.preview_canvas.center())
-                main.zoomScale(self.preview_canvas.scale())
-                main.refresh()
-            finally:
-                self._syncing = False
 
     def _finish_init(self):
         """showMaximized()後にキャンバスサイズが確定してから呼ばれる。
-        保存済みメイン状態を復元してからプレビューに同期し、双方向同期を有効化する。"""
+        プレビューを本体地図の範囲に一度合わせ、レイヤーを表示する。"""
         if self.preview_canvas is None:
             return
         if self.preview_canvas.width() == 0 or self.preview_canvas.height() == 0:
@@ -3439,7 +3600,6 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # _zoom_preview_to_layer_if_needed() が動く理由と同じ：setExtent() は
         # 現在の canvas 状態に依存せず直接セットできる。
         # メインは触らない（触るほど壊れる）。
-        self._syncing = True
         self.preview_canvas.blockSignals(True)
         try:
             if main is not None:
@@ -3450,20 +3610,17 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 if not main_ext.isNull() and main_ext.width() > 0:
                     self.preview_canvas.setExtent(main_ext)
         finally:
-            self._syncing = False
             self.preview_canvas.blockSignals(False)
 
         # ─── Step 2: レイヤーをプレビューに適用 ───
-        # Step 1 で有効な extent が確立されたので、_refresh_preview_canvas() 内の
-        # setCenter()+zoomScale() も正常動作する。
-        # _initializing=True のままなので preview→main 逆同期はまだ起きない。
         self._restore_layer_combos_if_unset()
         self._refresh_preview_canvas()
         self._pending_apply_layer_display = False
 
-        # ─── Step 3: 初期化完了 → 双方向同期を有効化 ───
+        # ─── Step 3: 初期化完了 ───
         self._initializing = False
         self._connect_interactive_signals()
+        _preload_scipy_ndimage()  # 解析の1回目に読み込みで止まらないように
 
         self.preview_canvas.refresh()
         self._update_preview_status()
@@ -3490,13 +3647,13 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._sync_main_to_preview(force=True)
 
     def _connect_project_signals(self, include_main_canvas=False):
-        """プロジェクトの signal（と本体地図の移動）をつなぐ。つないだら True。
+        """プロジェクトの signal（と本体地図の座標系）をつなぐ。つないだら True。
 
         closeEvent でこれらを外すので、パネルを閉じて開き直したときは
         つなぎ直さないとプロジェクトの切り替え等に反応しなくなる（解析中の
         プロジェクト切り替えで中止されない、など）。二重につながないよう、
         つないだかどうかを _project_signals_connected で覚えておく。
-        本体地図の extentsChanged は起動時は _setup_canvas_sync がつなぐので、
+        本体地図の destinationCrsChanged は起動時は _setup_canvas_sync がつなぐので、
         開き直したときだけ include_main_canvas=True で一緒につなぐ。
         """
         if self._project_signals_connected:
@@ -3514,7 +3671,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         QtWidgets.QApplication.instance().applicationStateChanged.connect(
             self._on_application_state_changed)
         if include_main_canvas and self.iface is not None:
-            self.iface.mapCanvas().extentsChanged.connect(self._on_main_canvas_changed)
+            self.iface.mapCanvas().destinationCrsChanged.connect(self._on_main_crs_changed)
         self._project_signals_connected = True
         return True
 
@@ -3657,8 +3814,6 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             "flow_buffer_state_tc": getattr(self, "_flow_buffer_state_tc", None),
             "terrain_layers_visible": getattr(self, "_terrain_layers_visible", None),
             "map_locked": getattr(self, "_map_locked", None),
-            "syncing": getattr(self, "_syncing", None),
-            "preview_has_layers": getattr(self, "_preview_has_layers", None),
             "pending_apply_layer_display": getattr(self, "_pending_apply_layer_display", None),
             "terrain_project_update_depth": getattr(self, "_terrain_project_update_depth", None),
         }
@@ -3753,6 +3908,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 canvas=self._preview_debug_canvas_state(),
             )
             return
+        # 解析を切り替えたら、CS Map / CS Valley の選択肢をその解析のものにする
+        if getattr(self, "_cs_choices_key", None) != getattr(self, "_active_analysis_key", None):
+            self._update_layer_combo_items()
         bg   = self._get_selected_layer(self.cmbBackgroundLayer)
         tile = self._get_selected_layer(self.cmbTileLayer)
         gpkg = self._get_selected_layer(self.cmbGpkgLayer)
@@ -3763,6 +3921,13 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             tile = None
         if not getattr(self, "btnBgLayerVis", None) or not self.btnBgLayerVis.isChecked():
             bg = None
+        # CS Map / CS Valley は解析を切り替えると別のレイヤーになるので、ここでも
+        # Layer Settings の不透明度を合わせる（プロジェクトのレイヤーは apply_layer_display）
+        _own = set(getattr(self, "_cs_map_layers", {}).values())
+        for _lyr, _spin in ((bg, self.spinBgOpacity), (tile, self.spinTileOpacity)):
+            if _lyr in _own and abs(_lyr.opacity() - _spin.value() / 100.0) > 1e-9:
+                _lyr.setOpacity(_spin.value() / 100.0)
+                _lyr.triggerRepaint()
         # 地形解析ラスターを収集（ONになっているもののみ）
         proj = QgsProject.instance()
         terrain_lyrs = []
@@ -3792,7 +3957,6 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         for lyr in terrain_lyrs + [gpkg, tile, bg]:
             if lyr is not None and lyr.isValid():
                 layer_stack.append(lyr)
-        self._preview_has_layers = bool(layer_stack)
         self._preview_debug_log(
             "refresh_preview_canvas.before",
             selected_layers={
@@ -3804,12 +3968,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             layer_stack=[self._preview_debug_layer_info(lyr) for lyr in layer_stack],
             canvas_before=self._preview_debug_canvas_state(),
         )
-        _prev_syncing = getattr(self, "_syncing", False)
         # キャンバス自体への blockSignals はやめる（QgsMapCanvas はレイヤ/範囲変更→
         # 再描画の内部シグナル連鎖で動くため、止めると環境によって再描画がキック
-        # されず真っ白のまま残ることがある）。メインキャンバスとの相互同期抑止は
-        # _syncing フラグだけで十分。
-        self._syncing = True
+        # されず真っ白のまま残ることがある）。
+        # 範囲は動かさない（表示の切り替えで、見ている場所を変えない）。
         try:
             if self.iface is not None:
                 main = self.iface.mapCanvas()
@@ -3819,14 +3981,6 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                     if self.preview_canvas.mapSettings().destinationCrs() != dest_crs:
                         self.preview_canvas.setDestinationCrs(dest_crs)
             self.preview_canvas.setLayers(layer_stack)
-            if self.iface is not None:
-                main = self.iface.mapCanvas()
-                # レイヤー更新後も主ウィンドウの位置に追従させる（0px キャンバスはスキップ）
-                if (not self._map_locked or self._lock_analysis_extent is None) and self.preview_canvas.width() > 0:
-                    self.preview_canvas.setCenter(main.center())
-                    self.preview_canvas.zoomScale(main.scale())
-                elif self.preview_canvas.extent().isEmpty():
-                    pass  # 0px キャンバスには setExtent も不可
         except Exception as exc:
             self._preview_debug_log(
                 "refresh_preview_canvas.error",
@@ -3834,13 +3988,13 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 canvas=self._preview_debug_canvas_state(),
             )
             raise
-        finally:
-            self._syncing = _prev_syncing
         self._preview_debug_log(
             "refresh_preview_canvas.after_set_layers",
             layer_stack_ids=[lyr.id() for lyr in layer_stack],
             canvas_after=self._preview_debug_canvas_state(),
         )
+        # 選ばれなくなった CS Map / CS Valley はファイルを閉じる（描き替えた後なので外せる）
+        self._release_cs_map_layers(keep=self._selected_cs_map_paths())
         # 並びが前と同じだと layersChanged が来ない（レイヤーを消したときはキャンバスが
         # 先に外していることがある）ので、凡例はここで必ず作り直す
         self._update_preview_legend()
@@ -3892,24 +4046,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             if lyr_ext.isEmpty():
                 return
             if not self.preview_canvas.extent().intersects(lyr_ext):
-                _prev = getattr(self, "_syncing", False)
-                self._syncing = True
-                try:
-                    self.preview_canvas.setExtent(lyr_ext)
-                finally:
-                    self._syncing = _prev
+                self.preview_canvas.setExtent(lyr_ext)
                 self.preview_canvas.refresh()
-                # _syncing 中は _on_preview_canvas_changed がスキップされるので
-                # マップロックでなければメインキャンバスに明示的に同期する（初期化中は除く）
-                if not getattr(self, "_initializing", False) and not getattr(self, "_map_locked", False) and self.iface is not None:
-                    self._syncing = True
-                    try:
-                        main = self.iface.mapCanvas()
-                        main.setCenter(self.preview_canvas.center())
-                        main.zoomScale(self.preview_canvas.scale())
-                        main.refresh()
-                    finally:
-                        self._syncing = _prev
         except Exception:  # nosec B110
             pass
 
@@ -3934,23 +4072,124 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 pass
             if ext.isEmpty():
                 continue
-            combined = ext if combined is None else combined.combineExtentWith(ext)
+            # combineExtentWith は自分を広げるだけで何も返さない（None）
+            if combined is None:
+                combined = QgsRectangle(ext)
+            else:
+                combined.combineExtentWith(ext)
         if combined is None or combined.isEmpty():
             return
         if self.preview_canvas.extent().isEmpty() or not self.preview_canvas.extent().intersects(combined):
-            _prev = getattr(self, "_syncing", False)
-            self._syncing = True
-            try:
-                self.preview_canvas.setExtent(combined)
-            finally:
-                self._syncing = _prev
+            self.preview_canvas.setExtent(combined)
             self.preview_canvas.refresh()
 
     def _get_selected_layer(self, combo):
         layer_id = combo.currentData()
         if not layer_id:
             return None
+        if layer_id.startswith(_CS_MAP_CHOICE_PREFIX):
+            path = self._cs_product_path(layer_id[len(_CS_MAP_CHOICE_PREFIX):])
+            return self._cs_map_layer(path) if path else None
         return QgsProject.instance().mapLayer(layer_id)
+
+    # ------------------------------------------------------------------ #
+    #  CS Map / CS Valley（解析の一部。プロジェクトに入れないベースマップ）  #
+    # ------------------------------------------------------------------ #
+
+    def _cs_product_path(self, kind):
+        """選んでいる解析の CS Map / CS Valley のファイル。無ければ None。"""
+        key = getattr(self, "_active_analysis_key", None)
+        if not key or kind not in _CS_PRODUCTS:
+            return None
+        try:
+            path = os.path.join(self._terrain_output_dir(), key, _CS_PRODUCTS[kind][0])
+        except Exception:  # nosec B110
+            return None
+        return path if os.path.isfile(path) else None
+
+    def _cs_map_choices(self):
+        """Layer Settings に出す、選んでいる解析の CS Map / CS Valley。"""
+        return [(name, _CS_MAP_CHOICE_PREFIX + kind)
+                for kind, (_file, name) in _CS_PRODUCTS.items()
+                if self._cs_product_path(kind)]
+
+    def _cs_map_layer(self, path):
+        """path のレイヤー（プロジェクトには入れない）。読めなければ None。
+
+        読み込んだものは選ばれている間だけ持っておく（使わなくなったら
+        _release_cs_map_layers で手放し、ファイルを閉じる）。
+        """
+        layers = getattr(self, "_cs_map_layers", None)
+        if layers is None:
+            layers = self._cs_map_layers = {}
+        lyr = layers.get(path)
+        if lyr is not None:
+            return lyr
+        name = next((n for f, n in _CS_PRODUCTS.values()
+                     if f == os.path.basename(path)), os.path.basename(path))
+        lyr = QgsRasterLayer(path, name)
+        if not lyr.isValid():
+            return None
+        self._apply_cs_map_style(lyr)
+        layers[path] = lyr
+        return lyr
+
+    def _release_cs_map_layers(self, keep=(), *, force=False):
+        """持っている CS Map / CS Valley のレイヤーのうち、keep（パス）以外を手放す。
+
+        プレビューに描いている間は手放さない（force=True のときはプレビューから
+        外してから手放す：解析フォルダを消す・移す前、プロジェクト切替、終了のとき。
+        Windows ではファイルがつかまれていると消せない）。
+        """
+        layers = getattr(self, "_cs_map_layers", None)
+        if not layers:
+            return
+        canvas = getattr(self, "preview_canvas", None)
+        drawn = set()
+        if canvas is not None:
+            drawn = {lyr.id() for lyr in canvas.layers()}
+        drop = [p for p, lyr in layers.items()
+                if p not in keep and (force or lyr.id() not in drawn)]
+        if not drop:
+            return
+        drop_ids = {layers[p].id() for p in drop}
+        if canvas is not None and drawn & drop_ids:
+            canvas.stopRendering()
+            canvas.setLayers([lyr for lyr in canvas.layers() if lyr.id() not in drop_ids])
+        for p in drop:
+            del layers[p]
+
+    def _selected_cs_map_paths(self):
+        paths = []
+        for combo in (self.cmbBackgroundLayer, self.cmbTileLayer):
+            data = combo.currentData() or ""
+            if data.startswith(_CS_MAP_CHOICE_PREFIX):
+                path = self._cs_product_path(data[len(_CS_MAP_CHOICE_PREFIX):])
+                if path:
+                    paths.append(path)
+        return paths
+
+    def _cs_map_choices_changed(self):
+        """選んでいる解析の CS Map / CS Valley が、選択肢と違っていれば True。"""
+        listed = [self.cmbTileLayer.itemData(i) for i in range(self.cmbTileLayer.count())]
+        listed = [d for d in listed if d and d.startswith(_CS_MAP_CHOICE_PREFIX)]
+        return listed != [v for _t, v in self._cs_map_choices()]
+
+    def _set_cs_product_as_layer(self, kinds):
+        """解析で作った CS Map / CS Valley（kinds）を Tile Layer にする（Set As Layer）。"""
+        if not kinds or not self.chkCsMapAddTile.isChecked():
+            return
+        prefer = "cs_valley" if self.chkCsPreferValley.isChecked() else "cs_map"
+        kind = prefer if prefer in kinds else kinds[0]
+        self._refresh_layer_combos()
+        index = self.cmbTileLayer.findData(_CS_MAP_CHOICE_PREFIX + kind)
+        if index < 0:
+            return
+        self._cs_wanted.pop("tile_layer_id", None)
+        self.cmbTileLayer.setCurrentIndex(index)
+        self.btnTileLayerVis.setChecked(True)
+        self._save_layer_settings_to_project()
+        self.apply_layer_display()
 
     def apply_layer_display(self):
         # Layer Settings で選んだレイヤーの不透明度:
@@ -3994,7 +4233,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
 
         # _finish_init 完了後（キャンバスサイズ確定後）に、
         # 初めて有効なレイヤーが設定された場合（＝起動時にレイヤー設定がなかった場合）、
-        # ここで双方向同期を有効化する。
+        # ここで一度だけ本体地図の位置に合わせる。
         if self._initializing and self.preview_canvas.width() > 0:
             if has_base_layers:
                 force = self._lock_analysis_extent is None
@@ -4032,16 +4271,16 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             return
 
         if base_name == "valley_zones":
-            # Layer 0: 青半透明塗り + 暗アウトライン
+            # Layer 0: 青半透明塗り + 暗アウトライン（青は少し水色寄り）
             sl0 = symbol.symbolLayer(0)
             if sl0:
-                sl0.setColor(QColor(30, 80, 220, 120))
+                sl0.setColor(QColor(30, 150, 220, 120))
                 sl0.setStrokeColor(QColor(35, 35, 35, 255))
                 sl0.setStrokeWidth(0.26)
             # Layer 1: 外周グロー（塗りなし、青半透明の太いアウトライン）
             sl1 = QgsSimpleFillSymbolLayer()
             sl1.setBrushStyle(Qt.BrushStyle.NoBrush)
-            sl1.setStrokeColor(QColor(30, 80, 220, 52))
+            sl1.setStrokeColor(QColor(30, 150, 220, 52))
             sl1.setStrokeWidth(6)
             sl1.setStrokeWidthUnit(QgsUnitTypes.RenderUnit.RenderPixels)
             symbol.appendSymbolLayer(sl1)
@@ -5988,7 +6227,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self.btnBrowseDsm.setText("Browse" if not self._dsm_path else "Clear")
         self._reset_vs_export_state()
         self._update_vs_export_buttons()
-        self._update_cs_map_export_state()
+        self._update_cs_products_state()
 
     def _on_browse_dem(self):
         if self._dem_loading:
@@ -6070,7 +6309,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
 
                 def _after_remote_dsm(_ok):
                     self._update_vs_export_buttons()
-                    self._update_cs_map_export_state()
+                    self._update_cs_products_state()
 
                 def _after_remote_dem(ok):
                     if not ok:
@@ -6085,7 +6324,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         self._load_remote_raster(_pair_dsm, target="dsm", on_done=_after_remote_dsm)
                         return
                     self._update_vs_export_buttons()
-                    self._update_cs_map_export_state()
+                    self._update_cs_products_state()
 
                 self._load_remote_raster(path, target="dem", on_done=_after_remote_dem)
             elif path in _tile_labels:
@@ -6108,7 +6347,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                     self._move_preview_to_dem_extent(path)
                 self._load_dem_info()
         self._update_vs_export_buttons()
-        self._update_cs_map_export_state()
+        self._update_cs_products_state()
 
     def _on_browse_dem_fetch_done(self, ok):
         """DEM の欄から選んだ自動取得系ソース（VS・長野）の取得が終わったとき。
@@ -6119,7 +6358,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 dem_info=self.lblDemInfo.text(),
             )
         self._update_vs_export_buttons()
-        self._update_cs_map_export_state()
+        self._update_cs_products_state()
 
     @staticmethod
     def _reproject_to_utm(src_path, centre_lon, centre_lat):
@@ -6484,9 +6723,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._dem_worker = worker
         self._dem_job_ctx = {
             "on_finish": on_finish,
-            "mirror": mirror_label,
             "button": button,
             "label": label,
+            "busy_text": BusyText([label, mirror_label], self),
             "project_changed": False,
         }
         if button == "dsm":
@@ -6494,6 +6733,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         else:
             self._dem_loading = True
         self._set_dem_busy(True, button)
+        worker.busy.connect(self._dem_job_ctx["busy_text"].set_busy)
         worker.message.connect(self._on_dem_job_message)
         worker.done.connect(self._on_dem_job_done)
         worker.start()
@@ -6516,16 +6756,14 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 cancel_btn.setText("Clear" if self._dem_path else "Browse")
         if self._analysis_worker is None:
             self.btnRunAnalysis.setEnabled(not busy and self._terrain_loader is not None)
-        self._update_cs_map_export_state()
+        self._update_cs_products_state()
         self._update_vs_export_buttons()
 
     def _on_dem_job_message(self, text):
         ctx = self._dem_job_ctx
         if ctx is None:
             return
-        ctx["label"].setText(text)
-        if ctx["mirror"] is not None:
-            ctx["mirror"].setText(text)
+        ctx["busy_text"].show(text)
 
     def _on_dem_job_done(self, result, cancelled, error):
         worker = self._dem_worker
@@ -6535,9 +6773,12 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         files = []
         if worker is not None:
             files = worker.new_files()
+            worker.wait()  # done は run() の最後に届く。終わりきる前に破棄すると QGIS が落ちる
             worker.deleteLater()
         if ctx is None:
             return
+        ctx["busy_text"].stop()
+        ctx["busy_text"].deleteLater()
         if ctx["project_changed"]:
             # 取得中にプロジェクトが切り替わった: 中止として扱い、結果は使わない
             result, cancelled, error = None, True, ""
@@ -6554,7 +6795,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._set_dem_busy(False, ctx["button"])
         ctx["on_finish"](result, cancelled, error)
         self._update_vs_export_buttons()
-        self._update_cs_map_export_state()
+        self._update_cs_products_state()
 
     def _cancel_dem_job(self):
         worker = self._dem_worker
@@ -6591,22 +6832,32 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # 取得中に止めた部品を戻す（開き直したときに押せないまま残らないように）
         button = ctx["button"] if ctx is not None else "dem"
         if ctx is not None:
+            ctx["busy_text"].stop()
+            ctx["busy_text"].deleteLater()
             ctx["label"].setText("Cancelled")
         self._set_dem_busy(False, button)
 
     # ── 書き出し（CS Map / VS）のワーカー ───────────────────────────────
     # DEM 取得（_dem_worker）とは別に、name ごとに1つずつ動かす。
 
-    def _start_side_job(self, name, job, on_message, on_finish, on_abort=None):
+    def _start_side_job(self, name, job, on_message, on_finish, on_abort=None, label=None):
         """job をワーカーで始める。終わったら on_finish(result, cancelled, error)。
         中止・エラー時は job が作ったファイルを消す。on_abort はパネルを閉じる
-        ときに画面の状態を戻すために呼ぶ（on_finish は呼ばない）。"""
+        ときに画面の状態を戻すために呼ぶ（on_finish は呼ばない）。
+        label を渡すと（on_message は None）、文言をそこに出し、数字の出ない段階で
+        ブロックを流す。"""
         from .dem_worker import DemJobWorker
         worker = DemJobWorker(job, parent=self)
+        busy_text = None
+        if label is not None:
+            busy_text = BusyText([label], self)
+            worker.busy.connect(busy_text.set_busy)
+            on_message = busy_text.show
         self._side_jobs[name] = {
             "worker": worker,
             "on_finish": on_finish,
             "on_abort": on_abort,
+            "busy_text": busy_text,
             "project_changed": False,
         }
         worker.message.connect(on_message)
@@ -6618,8 +6869,12 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         ctx = self._side_jobs.pop(name, None)
         if ctx is None:
             return  # パネルを閉じるときに片付け済み
+        if ctx["busy_text"] is not None:
+            ctx["busy_text"].stop()
+            ctx["busy_text"].deleteLater()
         worker = ctx["worker"]
         files = worker.new_files()
+        worker.wait()  # done は run() の最後に届く。終わりきる前に破棄すると QGIS が落ちる
         worker.deleteLater()
         if ctx["project_changed"]:
             # 書き出し中にプロジェクトが切り替わった: 中止として扱う
@@ -6652,6 +6907,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                     os.remove(f)
                 except OSError:
                     pass
+            if ctx["busy_text"] is not None:
+                ctx["busy_text"].stop()
+                ctx["busy_text"].deleteLater()
             if ctx["on_abort"] is not None:
                 ctx["on_abort"]()
 
@@ -7085,24 +7343,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # 解析範囲がすでにプレビュー内に見えている場合はズームしない
         if self.preview_canvas.extent().intersects(ext):
             return
-        _prev = getattr(self, "_syncing", False)
-        self._syncing = True
-        try:
-            self.preview_canvas.setExtent(ext)
-        finally:
-            self._syncing = _prev
+        self.preview_canvas.setExtent(ext)
         self.preview_canvas.refresh()
-        if (not getattr(self, "_initializing", False)
-                and not getattr(self, "_map_locked", False)
-                and self.iface is not None):
-            self._syncing = True
-            try:
-                main = self.iface.mapCanvas()
-                main.setCenter(self.preview_canvas.center())
-                main.zoomScale(self.preview_canvas.scale())
-                main.refresh()
-            finally:
-                self._syncing = _prev
 
     def _analysis_layers_extent_in_canvas_crs(self):
         if self.preview_canvas is None:
@@ -7128,7 +7370,11 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                     pass
                 if ext.isEmpty():
                     continue
-                combined = ext if combined is None else combined.combineExtentWith(ext)
+                # combineExtentWith は自分を広げるだけで何も返さない（None）
+                if combined is None:
+                    combined = QgsRectangle(ext)
+                else:
+                    combined.combineExtentWith(ext)
         return combined
 
     def _move_preview_to_dem_extent(self, path):
@@ -7193,6 +7439,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         次に一覧を更新したときにもう一度消す（待たない）。
         """
         folder = os.path.join(self._terrain_output_dir(), analysis_number)
+        self._release_cs_map_layers(force=True)  # CS Map / CS Valley のファイルを閉じる
         try:
             shutil.rmtree(folder)
         except OSError:
@@ -7269,6 +7516,178 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             return f"{max_seq:03d}"
         return f"{max_seq + 1:03d}"
 
+    # ------------------------------------------------------------------ #
+    #  Snap to Last Run（上書きする解析と同じ範囲で計算し、結果を使い回す）  #
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def _file_signature(path):
+        """ファイルが同じかを見分ける記録（場所・大きさ・更新時刻）。読めなければ None。"""
+        try:
+            st = os.stat(path)
+        except (OSError, TypeError, ValueError):
+            return None
+        return {"path": os.path.normcase(os.path.abspath(path)),
+                "size": st.st_size, "mtime_ns": st.st_mtime_ns}
+
+    @staticmethod
+    def _loader_bounds(loader):
+        """DEM の範囲 [xmin, ymin, xmax, ymax]（DEM の座標系）。分からなければ None。"""
+        gt = getattr(loader, "gt", None)
+        if gt is None:
+            return None
+        if getattr(loader, "data", None) is not None:
+            rows, cols = loader.data.shape
+        elif getattr(loader, "_ds", None) is not None:
+            cols, rows = loader._ds.RasterXSize, loader._ds.RasterYSize
+        else:
+            return None
+        xs = (gt[0], gt[0] + cols * gt[1])
+        ys = (gt[3], gt[3] + rows * gt[5])
+        return [min(xs), min(ys), max(xs), max(ys)]
+
+    def _snap_target(self):
+        """Snap to Last Run の相手：上書きする解析（最新の番号）の記録。
+
+        上書きのとき、その解析が今と同じ DEM（同じファイル）から作られ、
+        計算範囲が今の DEM に収まるときだけ返す。それ以外は None。
+        """
+        chk = getattr(self, "chkOverwrite", None)
+        if chk is None or not chk.isChecked():
+            return None
+        loader = getattr(self, "_terrain_loader", None)
+        signature = self._file_signature(getattr(loader, "path", None))
+        if signature is None:
+            return None
+        try:
+            numbers = self._scan_analysis_numbers()
+            if not numbers:
+                return None
+            seq = max(int(n[:3]) for n in numbers)
+            names = [n for n in numbers if int(n[:3]) == seq]
+            if len(names) != 1:
+                return None
+            folder = os.path.join(self._terrain_output_dir(), names[0])
+            import json as _json
+            with open(os.path.join(folder, "params.json"), encoding="utf-8") as f:
+                params = _json.load(f)
+        except (OSError, ValueError):
+            return None
+        window = params.get("analysis_window") if isinstance(params, dict) else None
+        if not isinstance(window, dict) or params.get("dem_signature") != signature:
+            return None
+        bounds = window.get("bounds")
+        dem_bounds = self._loader_bounds(loader)
+        if (not isinstance(bounds, list) or len(bounds) != 4 or dem_bounds is None
+                or not all(isinstance(v, (int, float)) for v in bounds)):
+            return None
+        tol = abs(loader.gt[1]) * 0.5
+        if (bounds[0] < dem_bounds[0] - tol or bounds[1] < dem_bounds[1] - tol
+                or bounds[2] > dem_bounds[2] + tol or bounds[3] > dem_bounds[3] + tol):
+            return None
+        return {"name": names[0], "folder": folder, "params": params,
+                "bounds": bounds, "crs_wkt": loader.crs_wkt}
+
+    def _update_snap_state(self, *_args):
+        """Snap to Last Run は使えるときだけ出す（使えなくなったらオフにする）。"""
+        chk = getattr(self, "chkSnapLastRun", None)
+        if chk is None:
+            return
+        available = self._snap_target() is not None
+        chk.setVisible(available)
+        if not available and chk.isChecked():
+            chk.setChecked(False)
+
+    def _on_snap_toggled(self, checked):
+        """オンにしたら前回の計算範囲をプレビューに出し、Lock Map を外す。"""
+        self._snap_rect = None
+        if not checked:
+            return
+        target = self._snap_target()
+        if target is None:
+            self.chkSnapLastRun.setChecked(False)
+            return
+        if self.chkMapLock.isChecked():
+            self.chkMapLock.setChecked(False)
+        canvas = self.preview_canvas
+        if canvas is None:
+            return
+        rect = QgsRectangle(*target["bounds"])
+        try:
+            src = QgsCoordinateReferenceSystem()
+            src.createFromWkt(target["crs_wkt"])
+            dst = canvas.mapSettings().destinationCrs()
+            if src.isValid() and dst.isValid() and src != dst:
+                rect = QgsCoordinateTransform(
+                    src, dst, QgsProject.instance()).transformBoundingBox(rect)
+        except Exception:  # nosec B110  変換できなければそのままの座標で
+            pass
+        if not rect.isEmpty():
+            self._snap_rect = QgsRectangle(rect)
+            canvas.setExtent(rect)
+            canvas.refresh()
+
+    def _on_preview_extent_for_snap(self):
+        """スナップした後にプレビューを動かしたら（移動・拡大縮小）、チェックを外す。
+
+        窓の大きさを変えただけなら外さない：そのときプレビューは同じ範囲を
+        収め直す（中心はそのまま、範囲が縦か横いっぱいになる縮尺）ので、
+        その形から1画素・1割未満のずれは動かしていないとみなす。
+        """
+        chk = getattr(self, "chkSnapLastRun", None)
+        rect = getattr(self, "_snap_rect", None)
+        canvas = self.preview_canvas
+        if chk is None or rect is None or canvas is None or not chk.isChecked():
+            return
+        size = canvas.mapSettings().outputSize()
+        w, h = size.width(), size.height()
+        if w <= 0 or h <= 0:
+            return
+        mupp = canvas.mapUnitsPerPixel()
+        fit = max(rect.width() / w, rect.height() / h)
+        center = canvas.extent().center()
+        moved = (
+            abs(center.x() - rect.center().x()) > mupp
+            or abs(center.y() - rect.center().y()) > mupp
+            or abs(mupp - fit) > fit * 0.01
+        )
+        if moved:
+            chk.setChecked(False)
+
+    def _reusable_groups(self, target, p, dsm_signature):
+        """前回の結果のうち、今回の条件で計算しても変わらないもの（種類の一覧）。"""
+        from .analysis_worker import REUSE_GROUPS
+        prev = target["params"]
+        # 版が違えば計算の仕方が変わっているかもしれないので使い回さない
+        if prev.get("plugin_version") != p.get("plugin_version"):
+            return []
+        # 解析用の DEM（座標系・グリッド・リサンプル）が違えば使い回さない
+        import json as _json
+        try:
+            prep = _json.loads(_json.dumps(p.get("dem_preparation", {})))
+        except (TypeError, ValueError):
+            return []
+        if prev.get("dem_preparation") != prep:
+            return []
+        reuse = []
+        for key, (fields, files) in REUSE_GROUPS.items():
+            if not p.get(key):
+                continue
+            if key in ("cs_map", "cs_valley"):
+                if key not in prev.get("cs_products", []):
+                    continue
+            else:
+                if key not in prev.get("analyses", []):
+                    continue
+                if any(prev.get(f) != p.get(f) for f in fields):
+                    continue
+                if key == "flow" and (prev.get("dsm_signature") != dsm_signature
+                                      or not prev.get("flow_coefficients")):
+                    continue
+            if os.path.isfile(os.path.join(target["folder"], files[0][1])):
+                reuse.append(key)
+        return reuse
+
     def _refresh_analysis_combo(self, select_latest=True, gc_cache=True,
                                 select_data=None):
         """解析番号コンボを出力ディレクトリの内容で更新する。
@@ -7343,6 +7762,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._gc_dem_cache()
         # 使い回せる範囲を、今の出力先（プロジェクトの切り替え・整理の後）に合わせる
         self._refresh_fetched_coverage()
+        # 上書きする解析が変わったかもしれないので、Snap to Last Run を出すか決め直す
+        self._update_snap_state()
         if migrated:
             self._set_load_status(
                 f"Reconnected {len(migrated)} earlier export(s) to Named Exports. "
@@ -8425,6 +8846,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._editing_named_export = False
         self._named_export_key = None
         self._named_export_layers = {}
+        # 解析の CS Map / CS Valley も閉じる（フォルダを消す・移す前に呼ばれる）
+        self._release_cs_map_layers(force=True)
         proj = QgsProject.instance()
         for lid in layer_ids:
             try:
@@ -8481,6 +8904,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._active_analysis_key = None
         self._loaded_terrain_layers = {}
         self._orig_base_opacity.clear()
+        # CS Map / CS Valley は前のプロジェクトの解析のもの。ファイルを閉じ、
+        # 選択肢は作り直す（開く途中なら読み込み後に）
+        self._release_cs_map_layers(force=True)
+        QTimer.singleShot(0, self._refresh_layer_combos)
         self._reset_load_buttons()
         self._clear_dem_selection(clear_dsm=True)
         self._vs_fetch_bbox = None
@@ -8500,15 +8927,64 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self.cmbAnalysisNumber.setCurrentIndex(0)
         self._refresh_analysis_combo(select_latest=False, gc_cache=False)
 
+    def _on_analysis_combo_changed(self, index):
+        """コンボの操作で選択が変わったとき（プログラムからの変更は通知を止めている）。
+
+        直後に activated が届くので、何から切り替えたかを控えておく。
+        """
+        key = self.cmbAnalysisNumber.itemData(index)
+        previous = getattr(self, "_active_analysis_key", None)
+        self._on_analysis_number_changed(index)
+        # 読み込みの確認で「いいえ」なら、選択は前の解析に戻っている
+        self._analysis_combo_change = (
+            previous, self.cmbAnalysisNumber.currentData() == key)
+
     def _on_analysis_combo_activated(self, index):
-        """同じNamed Exportを再選択した場合も、削除済みなら再読込を確認する。"""
+        """利用者がコンボで選んだとき（選び直しを含む）: その解析の範囲を見せる。
+
+        同じNamed Exportを再選択した場合も、削除済みなら再読込を確認する。
+        """
         del index
+        previous, switched = self._analysis_combo_change or (None, True)
+        self._analysis_combo_change = None
         key = self.cmbAnalysisNumber.currentData()
         if (self._archive_name(key) is not None
                 and not getattr(self, "_creating_named_export", False)
                 and self._named_export_group(key) is None):
             self._on_analysis_number_changed(
                 self.cmbAnalysisNumber.currentIndex())
+            if self._named_export_group(key) is None:
+                return  # 読み込まなかった
+        if switched and key and key == getattr(self, "_active_analysis_key", None):
+            self._zoom_preview_to_selected_analysis(key, previous)
+
+    def _zoom_preview_to_selected_analysis(self, key, previous):
+        """プレビューを解析 key の範囲の全体に合わせる（本体地図は動かさない）。
+
+        切り替える前の解析 previous とほぼ同じ範囲なら、見比べられるように今の
+        位置を保つ。選び直し（previous が None か key と同じ）なら必ず合わせる。
+        """
+        if self.preview_canvas is None:
+            return
+        ext = self._get_analysis_extent(key)
+        if ext is None or ext.isEmpty():
+            return
+        if previous and previous != key and self.preview_canvas.extent().intersects(ext):
+            before = self._get_analysis_extent(previous)
+            if before is not None and self._is_similar_extent(before, ext):
+                return
+        self.preview_canvas.setExtent(ext)
+        self.preview_canvas.refresh()
+
+    @staticmethod
+    def _is_similar_extent(a, b, tolerance=0.05):
+        """四辺のずれがどれも、大きい方の幅・高さの tolerance 以内か。"""
+        dx = max(a.width(), b.width()) * tolerance
+        dy = max(a.height(), b.height()) * tolerance
+        return (abs(a.xMinimum() - b.xMinimum()) <= dx
+                and abs(a.xMaximum() - b.xMaximum()) <= dx
+                and abs(a.yMinimum() - b.yMinimum()) <= dy
+                and abs(a.yMaximum() - b.yMaximum()) <= dy)
 
     def _run_display_snapshot_data(self):
         """解析番号を見ているときの表示の設定（Named Export へ切り替える前に控える）。"""
@@ -8703,7 +9179,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if not path:
             self.lblDemInfo.setText("Not set")
             self.btnBrowseDem.setText("Browse")
-            self._update_cs_map_export_state()
+            self._update_cs_products_state()
             return
         try:
             from .terrain.dem_loader import DEMLoader
@@ -8717,7 +9193,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._partial_outside_warned = False
         self.btnBrowseDem.setText("Clear")
         self._update_resample_indicator()
-        self._update_cs_map_export_state()
+        self._update_cs_products_state()
 
     def _on_browse_dsm(self):
         if self._dsm_loading:
@@ -9016,38 +9492,29 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self.btnVsCancel.setEnabled(False)
             self.lblVsExportStatus.setText("—")
 
-    def _has_cs_map_dem(self):
-        cs_map_path = getattr(self, "_cs_map_dem_path", "")
-        if cs_map_path and os.path.exists(cs_map_path):
-            return True
-        loader = getattr(self, "_terrain_loader", None)
-        loader_path = getattr(loader, "path", "") if loader is not None else ""
-        return bool(loader is not None and loader_path and os.path.exists(loader_path))
+    # これより粗い DEM（5m・10m 級）では CS Map / CS Valley を作らない
+    _CS_PRODUCTS_MAX_CELL_M = 4.5
 
-    def _update_cs_map_export_state(self):
-        has_dem = self._has_cs_map_dem()
-        # 書き出し中、または DEM をワーカーで取得中は書き出せない
-        busy = bool(getattr(self, "_cs_map_exporting", False)
-                    or getattr(self, "_dem_worker", None) is not None)
-        can_export = has_dem and not busy
-        # grpCsMapExport 自体は無効化しない: グループを無効化すると
-        # lblCsMapAbout の「about」リンクまで操作不能になり、DEM未読込時に
-        # 説明を読めなくなる。DEMを要する個別コントロールだけを無効化する。
-        self.btnCsMapExport.setEnabled(can_export)
-        self.chkCsMapAddTile.setEnabled(can_export)
-        self.chkCsMapOverwriteSameLoc.setEnabled(can_export)
-        if busy:
-            self.btnCsMapExport.setToolTip("CS MAP export is running")
-            return
-        if has_dem:
-            self.btnCsMapExport.setToolTip(
-                "Export a CS-style terrain visualization from the selected/fetched DEM"
-            )
-            if self.lblCsMapExportStatus.text() == "Load DEM to enable export":
-                self.lblCsMapExportStatus.setText("")
-        else:
-            self.btnCsMapExport.setToolTip("Load DEM to enable CS MAP export")
-            self.lblCsMapExportStatus.setText("Load DEM to enable export")
+    def _cs_products_allowed(self):
+        """CS Map / CS Valley を作れる細かさの DEM か（元の DEM で判断する）。"""
+        S = DemBrowserDialog
+        coarse = {S.GSI_DEM5A_SENTINEL, S.GSI_DEM10B_SENTINEL,
+                  S.TERRARIUM_STANDARD_SENTINEL, S.TERRARIUM_WIDE_SENTINEL,
+                  S.COPERNICUS_GLO30_SENTINEL}
+        if getattr(self, "_dem_path", "") in coarse:
+            return False
+        loader = getattr(self, "_terrain_loader", None)
+        cell = getattr(loader, "cell_size", None) if loader is not None else None
+        return not (cell and cell >= self._CS_PRODUCTS_MAX_CELL_M)
+
+    def _update_cs_products_state(self):
+        """DEM が粗いときは CS Map Products のチェックをグレーにする（値は残す）。"""
+        allowed = self._cs_products_allowed()
+        for chk in (self.chkCsMap, self.chkCsValley,
+                    self.chkCsMapAddTile, self.chkCsPreferValley):
+            chk.setEnabled(allowed)
+        self.grpCsProducts.setToolTip(
+            "" if allowed else "Not available for 5 m or coarser DEMs.")
 
     def _show_cs_map_about(self, _link=""):
         QtWidgets.QMessageBox.information(
@@ -9134,8 +9601,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             elif not (zip_path and self._use_existing_export(zip_path, sig)):
                 self._start_vs_export(dtm_loader, dsm_loader, has_dsm)
 
-        self._start_side_job("vs_export", _job, self.lblVsExportStatus.setText,
-                             _finish, on_abort=self._end_vs_export)
+        self._start_side_job("vs_export", _job, None,
+                             _finish, on_abort=self._end_vs_export,
+                             label=self.lblVsExportStatus)
 
     def _use_existing_export(self, zip_path, sig):
         """同じ DTM/DSM の ZIP があるとき、それを使うか尋ねる。新しく作るなら False。"""
@@ -9218,8 +9686,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         def _finish(resolved_ortho, cancelled, error):
             self._on_vs_ortho_resolved(resolved_ortho, cancelled, error, ctx_vals)
 
-        self._start_side_job("vs_export", _job, self.lblVsExportStatus.setText,
-                             _finish, on_abort=self._end_vs_export)
+        self._start_side_job("vs_export", _job, None,
+                             _finish, on_abort=self._end_vs_export,
+                             label=self.lblVsExportStatus)
 
     def _end_vs_export(self, tmp_dir=None):
         if tmp_dir:
@@ -9270,8 +9739,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         def _finish(result, cancelled2, error2):
             self._on_vs_export_done(result, cancelled2, error2, tmp_dir)
 
-        self._start_side_job("vs_export", _job, self.lblVsExportStatus.setText, _finish,
-                             on_abort=lambda: self._end_vs_export(tmp_dir))
+        self._start_side_job("vs_export", _job, None, _finish,
+                             on_abort=lambda: self._end_vs_export(tmp_dir),
+                             label=self.lblVsExportStatus)
 
     def _on_vs_export_done(self, result, cancelled, error, tmp_dir):
         """ZIP を書き出し終えたとき（メインスレッド）。"""
@@ -9334,8 +9804,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         def _finish(plan, cancelled, error):
             self._on_remote_export_planned(plan, cancelled, error, vals)
 
-        self._start_side_job("vs_export", _job, self.lblVsExportStatus.setText,
-                             _finish, on_abort=self._end_vs_export)
+        self._start_side_job("vs_export", _job, None,
+                             _finish, on_abort=self._end_vs_export,
+                             label=self.lblVsExportStatus)
 
     def _on_remote_export_planned(self, plan, cancelled, error, vals):
         """書き出しの中身が決まったとき: 年・出典を示して確かめ、書き出しを始める。"""
@@ -9366,8 +9837,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         def _finish(result, cancelled2, error2):
             self._on_vs_export_done(result, cancelled2, error2, tmp_dir)
 
-        self._start_side_job("vs_export", _job, self.lblVsExportStatus.setText, _finish,
-                             on_abort=lambda: self._end_vs_export(tmp_dir))
+        self._start_side_job("vs_export", _job, None, _finish,
+                             on_abort=lambda: self._end_vs_export(tmp_dir),
+                             label=self.lblVsExportStatus)
 
     def _on_vs_cancel(self):
         """書き出しのワーカーを止める。"""
@@ -9414,417 +9886,12 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # 条件が変わるまでは同じ ZIP をもう一度渡せるよう、状態はそのまま
         self._update_vs_export_buttons()
 
-    def _remove_layers_for_source_path(self, path):
-        """同じソースファイルを参照する既存レイヤーをプロジェクトから外す。"""
-        target = os.path.normcase(os.path.abspath(os.path.normpath(path)))
-        remove_ids = []
-        proj = QgsProject.instance()
-        for lid, layer in list(proj.mapLayers().items()):
-            try:
-                src = layer.source().split("|", 1)[0]
-                if src.lower().startswith("file:"):
-                    src = QUrl(src).toLocalFile() or src
-                src = os.path.normcase(os.path.abspath(os.path.normpath(src)))
-            except Exception:  # nosec B112
-                continue
-            if src == target:
-                remove_ids.append(lid)
-        if remove_ids:
-            proj.removeMapLayers(remove_ids)
-            QtWidgets.QApplication.processEvents()
-
-    def _prepare_cs_map_source(self):
-        """CS MAP に使う DEM を決める（メインスレッド）。読み込みはワーカーで行う。
-
-        CS Map Export はDEM取得を発生させない。取得範囲の不足確認と再取得は
-        DEM選択時または解析開始時の責務に限定する。
-        戻り値: {"path": str} か {"loader": data のある DEM}、使えなければ None。
-        DEM ファイルは画面側と別に開いて読む（GDAL のデータセットを別スレッドと
-        共用しないため）。
-        """
-        tile_sentinels = (
-            DemBrowserDialog.GSI_DEM1A_SENTINEL,
-            DemBrowserDialog.GSI_DEM5A_SENTINEL,
-            DemBrowserDialog.GSI_DEM10B_SENTINEL,
-            DemBrowserDialog.TERRARIUM_FINE_SENTINEL,
-            DemBrowserDialog.TERRARIUM_STANDARD_SENTINEL,
-            DemBrowserDialog.TERRARIUM_WIDE_SENTINEL,
-            DemBrowserDialog.VS_LP_GRID_SENTINEL,
-            DemBrowserDialog.NAGANO_SABO_DEM_SENTINEL,
-            DemBrowserDialog.NAGANO_RINMU_DEM_SENTINEL,
-        )
-        dem_path_cur = getattr(self, "_dem_path", "")
-        cs_map_path = getattr(self, "_cs_map_dem_path", "")
-        src = None
-
-        if cs_map_path and os.path.exists(cs_map_path):
-            src = {"path": cs_map_path}
-
-        loader = None
-        if src is None:
-            loader = getattr(self, "_terrain_loader", None)
-            if loader is None and dem_path_cur and dem_path_cur not in tile_sentinels:
-                self._load_dem_info()
-                loader = getattr(self, "_terrain_loader", None)
-
-        if src is None and loader is None:
-            if dem_path_cur in tile_sentinels:
-                self.lblCsMapExportStatus.setText(
-                    "No fetched DEM is available. Load/fetch the DEM source first."
-                )
-            else:
-                self.lblCsMapExportStatus.setText("Specify a DEM file.")
-            return None
-
-        if src is None:
-            _lp = getattr(loader, "path", "")
-            if _lp and os.path.isfile(_lp):
-                src = {"path": _lp}
-            elif getattr(loader, "data", None) is not None:
-                src = {"loader": loader}
-            else:
-                self.lblCsMapExportStatus.setText("DEM has no raster data.")
-                return None
-
-        # 大きさの確認（データを読む前に、ファイルの大きさの情報だけで）
-        if "path" in src:
-            try:
-                from osgeo import gdal
-                _ds = gdal.Open(src["path"])
-                if _ds is None:
-                    raise RuntimeError("cannot be opened")
-                cols, rows = _ds.RasterXSize, _ds.RasterYSize
-                _ds = None
-            except Exception as exc:
-                self.lblCsMapExportStatus.setText(f"CS MAP DEM read failed: {exc}")
-                return None
-        else:
-            rows, cols = src["loader"].data.shape
-        if rows * cols > 100_000_000:
-            reply = QtWidgets.QMessageBox.warning(
-                self,
-                "CS MAP Export",
-                "The selected DEM is very large.\n"
-                f"Size: {cols:,} x {rows:,} pixels\n\n"
-                "CS MAP Export uses the whole selected DEM and may require "
-                "substantial memory and time. Continue?",
-                QtWidgets.QMessageBox.StandardButton.Ok
-                | QtWidgets.QMessageBox.StandardButton.Cancel,
-            )
-            if reply != QtWidgets.QMessageBox.StandardButton.Ok:
-                return None
-        return src
-
-    @staticmethod
-    def _cs_map_center_and_area(dem):
-        """DEM範囲の中心座標(WGS84, 丸めなし)と面積(ha)を返す。"""
-        rows, cols = dem.data.shape
-        xmin = dem.gt[0]
-        xmax = dem.gt[0] + dem.gt[1] * cols
-        ymax = dem.gt[3]
-        ymin = dem.gt[3] + dem.gt[5] * rows
-        cx, cy = (xmin + xmax) / 2.0, (ymin + ymax) / 2.0
-
-        lon, lat = cx, cy
-        try:
-            src_crs = QgsCoordinateReferenceSystem()
-            src_crs.createFromWkt(dem.crs_wkt)
-            wgs84 = QgsCoordinateReferenceSystem("EPSG:4326")
-            if src_crs.isValid() and src_crs != wgs84:
-                xf = QgsCoordinateTransform(src_crs, wgs84, QgsProject.instance())
-                pt = xf.transform(QgsPointXY(cx, cy))
-                lon, lat = pt.x(), pt.y()
-        except Exception:  # nosec B110
-            pass
-
-        area_ha = rows * cols * (dem.cell_size ** 2) / 10000.0
-        return lat, lon, area_ha
-
-    def _cs_map_location_key(self, lat, lon, area_ha):
-        """中心座標(WGS84)と面積(ha)を丸めてハッシュ化した識別子(8桁16進)を返す。
-        同じ場所への再エクスポートは同じキーになり、別の場所とは衝突しない。"""
-        lat_r = round(lat / 0.0005) * 0.0005
-        lon_r = round(lon / 0.0005) * 0.0005
-        area_r = self._round_sig(area_ha, 2)
-        key = f"{lat_r:.4f}_{lon_r:.4f}_{area_r:g}"
-        import hashlib
-        return hashlib.sha256(key.encode("utf-8")).hexdigest()[:8]
-
-    @staticmethod
-    def _round_sig(value, sig=2):
-        """有効数字sig桁に丸める（0以下はそのまま0.0を返す）。"""
-        if value <= 0:
-            return 0.0
-        from math import floor, log10
-        d = sig - int(floor(log10(abs(value)))) - 1
-        return round(value, max(d, 0))
-
     @staticmethod
     def _plugin_version():
         import configparser
         cfg = configparser.ConfigParser()
         cfg.read(os.path.join(os.path.dirname(__file__), "metadata.txt"))
         return cfg.get("general", "version", fallback="")
-
-    def _cs_map_dem_source_label(self):
-        """DEMソースの人間可読な識別子を返す。
-        取得型ソース（GSI/Terrarium/Virtual Shizuoka）は種別・タイルコードなど、
-        プラグインが把握している確実な情報のみを使う。ローカル指定ファイルは
-        中身の出所・メタデータ形式を保証できないため、個人情報を含まない
-        ファイル名のみ（ディレクトリ・ユーザー名は含めない）とする。"""
-        _S = DemBrowserDialog
-        dem_path_cur = getattr(self, "_dem_path", "")
-        fixed_labels = {
-            _S.GSI_DEM1A_SENTINEL: "GSI DEM1A (1m), source: cyberjapandata.gsi.go.jp",
-            _S.GSI_DEM5A_SENTINEL: "GSI DEM5A (5m), source: cyberjapandata.gsi.go.jp",
-            _S.GSI_DEM10B_SENTINEL: "GSI DEM10B (10m), source: cyberjapandata.gsi.go.jp",
-            _S.TERRARIUM_FINE_SENTINEL: "AWS Terrarium elevation tiles (~2m)",
-            _S.TERRARIUM_STANDARD_SENTINEL: "AWS Terrarium elevation tiles (~5m)",
-            _S.TERRARIUM_WIDE_SENTINEL: "AWS Terrarium elevation tiles (~10m)",
-            _S.NAGANO_SABO_DEM_SENTINEL: "Nagano DEM (Sabo Division, 2021-2025), 0.5m, source: geospatial.jp",
-            _S.NAGANO_RINMU_DEM_SENTINEL: "Nagano DEM (Forestry Dept, 2013-2014), 0.5m, source: geospatial.jp",
-            _S.AHN_DTM_SENTINEL: "AHN4 DTM 0.5m (Actueel Hoogtebestand Nederland, CC0), source: PDOK",
-            _S.IGN_LIDARHD_MNT_SENTINEL: "IGN LiDAR HD MNT 0.5m (IGN, Licence Ouverte Etalab 2.0), source: Géoplateforme",
-            _S.LINZ_DEM_SENTINEL: "LINZ New Zealand 1m DEM (Toitū Te Whenua LINZ, CC BY 4.0), source: nz-elevation (AWS)",
-        }
-        if dem_path_cur in fixed_labels:
-            return fixed_labels[dem_path_cur]
-        if dem_path_cur == _S.VS_LP_GRID_SENTINEL:
-            codes = getattr(self, "_vs_dem_codes", [])
-            tiles = ", ".join(codes) if codes else "unknown tile(s)"
-            return f"Virtual Shizuoka LP/Grid (0.5m); tiles: {tiles}"
-        basename = os.path.basename(dem_path_cur) if dem_path_cur else ""
-        return f"Local file: {basename}" if basename else "Local file (unknown)"
-
-    def _cs_map_metadata_tags(self, dem, lat, lon, area_ha):
-        """成果物としてのCS MAP GeoTIFFに埋め込む来歴・データ品質・帰属のメタデータ。
-        書き込みはワーカー（dem_worker.cs_map_save）で行う。"""
-        from datetime import datetime
-        return {
-            "GENERATED_AT": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "PLUGIN": f"Forestry Operations Lite {self._plugin_version()}",
-            "DEM_SOURCE": self._cs_map_dem_source_label(),
-            "DEM_CELL_SIZE_M": f"{dem.cell_size:.2f}",
-            "CENTER_LAT": f"{lat:.6f}",
-            "CENTER_LON": f"{lon:.6f}",
-            "AREA_HA": f"{area_ha:.2f}",
-            "DATA_NOTE": (
-                "Assumes a LiDAR-grade DEM. Photogrammetric (e.g. WebODM) DTM "
-                "has low ground-surface accuracy, especially under canopy; "
-                "prefer open-terrain or leaf-off captures."
-            ),
-            "METHOD_ATTRIBUTION": (
-                "CS-style terrain visualization method proposed by Nagano "
-                "Prefecture Forestry Research Center."
-            ),
-            "LICENSE_NOTE": (
-                "Licensing and attribution requirements of this output "
-                "depend on the input DEM source."
-            ),
-        }
-
-    @staticmethod
-    def _cs_map_find_own_group(root):
-        """プラグインが作成した"FOL_CSMap"グループを探す。
-        名前の一致だけでなくカスタムプロパティも確認し、ユーザーが手動で
-        作った同名グループと取り違えないようにする。ユーザーが既存グループを
-        他のグループ内へネストさせても見失って複製作成しないよう、ツリー全体
-        （どの深さにネストされていても）を再帰的に探索する。"""
-        stack = list(root.children())
-        while stack:
-            node = stack.pop()
-            if isinstance(node, QgsLayerTreeGroup):
-                if node.customProperty(_CS_MAP_GROUP_MARKER_KEY):
-                    return node
-                stack.extend(node.children())
-        return None
-
-    @staticmethod
-    def _cs_map_find_bottom_vector_node(root):
-        """レイヤーツリーを上から下へ辿り、GPKG/SHPのベクタレイヤーのうち
-        もっとも下（最後）に見つかったノードを返す。無ければNone。
-        CS MapはベースマップCS用途を想定し、"FOL_CSMap"グループはこの
-        レイヤーの直下に作る。"""
-        found = None
-        for node in root.findLayers():
-            layer = node.layer()
-            if layer is None or layer.type() != QgsMapLayer.LayerType.VectorLayer:
-                continue
-            source = layer.source().split("|", 1)[0].lower()
-            if source.endswith(_CS_MAP_VECTOR_ANCHOR_EXTS):
-                found = node
-        return found
-
-    def _cs_map_get_or_create_group(self):
-        root = QgsProject.instance().layerTreeRoot()
-        group = self._cs_map_find_own_group(root)
-        if group is None:
-            anchor = self._cs_map_find_bottom_vector_node(root)
-            if anchor is not None:
-                # グループの中には入れず、常にプロジェクト直下（root）の
-                # 兄弟として、そのレイヤー（またはそれを含む最上位グループ）
-                # の直後に挿入する
-                top_level = anchor
-                while top_level.parent() is not root:
-                    top_level = top_level.parent()
-                index = root.children().index(top_level) + 1
-                group = root.insertGroup(index, _CS_MAP_GROUP_NAME)
-            else:
-                group = root.addGroup(_CS_MAP_GROUP_NAME)
-            group.setCustomProperty(_CS_MAP_GROUP_MARKER_KEY, True)
-        return group
-
-    # CS Map の書き出しの段階ごとの進捗バーの値（ワーカーからの文言の先頭で決める）
-    _CS_MAP_PROGRESS = (
-        ("Reading DEM", 15),
-        ("Resampling", 30),
-        ("Creating CS MAP", 45),
-        ("Saving CS MAP", 75),
-    )
-
-    def _on_cs_map_export_message(self, text):
-        self.lblCsMapExportStatus.setText(text)
-        for head, value in self._CS_MAP_PROGRESS:
-            if text.startswith(head):
-                self.progressCsMapExport.setValue(value)
-                break
-
-    def _end_cs_map_export(self):
-        """CS Map の書き出しの終わり（成否に関わらず）: 画面の状態を戻す。"""
-        _dsm = getattr(self, "_dsm_loader", None)
-        if _dsm is not None:
-            _dsm.data = None
-        self.progressCsMapExport.setVisible(False)
-        self.progressCsMapExport.setRange(0, 0)
-        self._cs_map_exporting = False
-        self._update_cs_map_export_state()
-
-    def _on_cs_map_export_clicked(self):
-        """設定済みDEM全体からCS MAPをGeoTIFF出力し、QGISレイヤーに追加する。
-        出力ファイル名は中心座標・面積から求めた識別子で決まるため、同じ場所を
-        再エクスポートしても別の場所のCS MAPを巻き込んで上書きすることはない。
-
-        DEM の読み込み・CS MAP の計算と、GeoTIFF の保存はワーカーで行う
-        （間でファイル名を決め、終わったらレイヤーを追加する）。この関数はすぐ戻る。
-        """
-        if "cs_map" in self._side_jobs:
-            return
-        self._cs_map_exporting = True
-        self._update_cs_map_export_state()
-        self.lblCsMapExportStatus.setText("Preparing DEM...")
-        self.progressCsMapExport.setRange(0, 100)
-        self.progressCsMapExport.setValue(5)
-        self.progressCsMapExport.setVisible(True)
-
-        src = self._prepare_cs_map_source()
-        if src is None:
-            self._end_cs_map_export()
-            return
-
-        from .dem_worker import cs_map_compute
-        _src_path = src.get("path")
-        _src_loader = src.get("loader")
-
-        def _job(ctx):
-            return cs_map_compute(ctx, _src_path, _src_loader, _resample_dem,
-                                  _CS_MAP_RESAMPLE_THRESHOLD, _RESAMPLE_TARGET)
-
-        self._start_side_job("cs_map", _job, self._on_cs_map_export_message,
-                             self._on_cs_map_computed, on_abort=self._end_cs_map_export)
-
-    def _on_cs_map_computed(self, result, cancelled, error):
-        """CS MAP を計算し終えたとき: ファイル名を決め、保存をワーカーで始める。"""
-        if cancelled or error:
-            self.lblCsMapExportStatus.setText(
-                error if error else "CS MAP export cancelled.")
-            self._end_cs_map_export()
-            return
-        try:
-            dem = result["dem"]
-            rgba = result["rgba"]
-            export_dir = os.path.join(self._terrain_output_dir(), "cs_map")
-            os.makedirs(export_dir, exist_ok=True)
-            lat, lon, area_ha = self._cs_map_center_and_area(dem)
-            loc_hash = self._cs_map_location_key(lat, lon, area_ha)
-            base_name = f"cs_map_{loc_hash}"
-            base_path = os.path.join(export_dir, f"{base_name}.tif")
-
-            replacing = False
-            if os.path.exists(base_path):
-                if self.chkCsMapOverwriteSameLoc.isChecked():
-                    name = base_name
-                    replacing = True
-                else:
-                    n = 1
-                    while os.path.exists(os.path.join(export_dir, f"{base_name}+{n}.tif")):
-                        n += 1
-                    name = f"{base_name}+{n}"
-            else:
-                name = base_name
-
-            out_path = os.path.join(export_dir, f"{name}.tif")
-            if replacing:
-                self._remove_layers_for_source_path(out_path)
-            tags = self._cs_map_metadata_tags(dem, lat, lon, area_ha)
-        except Exception as exc:
-            self.lblCsMapExportStatus.setText(f"CS MAP export error: {exc}")
-            self._end_cs_map_export()
-            return
-
-        from .dem_worker import cs_map_save
-
-        def _job(ctx):
-            return cs_map_save(ctx, rgba, dem, export_dir, name, tags)
-
-        def _finish(path, cancelled2, error2):
-            self._on_cs_map_saved(path, cancelled2, error2, replacing)
-
-        self._start_side_job("cs_map", _job, self._on_cs_map_export_message,
-                             _finish, on_abort=self._end_cs_map_export)
-
-    def _on_cs_map_saved(self, path, cancelled, error, replacing):
-        """CS MAP を保存し終えたとき: QGIS レイヤーに追加する（メインスレッド）。"""
-        try:
-            if cancelled or error:
-                self.lblCsMapExportStatus.setText(
-                    error if error else "CS MAP export cancelled.")
-                return
-            self.progressCsMapExport.setValue(75)
-            lyr = QgsRasterLayer(path, os.path.basename(path))
-            if not lyr.isValid():
-                self.lblCsMapExportStatus.setText(
-                    f"CS MAP exported, but layer load failed: {path}"
-                )
-                return
-            self._apply_cs_map_style(lyr)
-            proj = QgsProject.instance()
-            proj.addMapLayer(lyr, False)
-            group = self._cs_map_get_or_create_group()
-            node = group.addLayer(lyr)
-            if node is not None:
-                node.setExpanded(False)
-            lyr.triggerRepaint()
-            lyr.emitStyleChanged()
-
-            if self.chkCsMapAddTile.isChecked():
-                self._refresh_layer_combos()
-                idx = self.cmbTileLayer.findData(lyr.id())
-                if idx >= 0:
-                    self.cmbTileLayer.setCurrentIndex(idx)
-                self.btnTileLayerVis.setChecked(True)
-                self._save_layer_settings_to_project()
-                self.apply_layer_display()
-                msg = "CS MAP exported and set as Tile Layer."
-            else:
-                msg = "CS MAP exported and added to QGIS layers."
-            if replacing:
-                msg = "Existing CS MAP for this location was replaced. " + msg
-            self.progressCsMapExport.setValue(100)
-            self.lblCsMapExportStatus.setText(f"{msg} {path}")
-        except Exception as exc:
-            self.lblCsMapExportStatus.setText(f"CS MAP export error: {exc}")
-        finally:
-            self._end_cs_map_export()
 
     def _on_export_clicked(self):
         """Export to Project。
@@ -9856,6 +9923,33 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._remove_moved_run_folder(key, self._archive_key(name))
             return
         return
+
+    def _add_run_cs_products(self, group, analysis_number, write_styles):
+        """解析フォルダの CS Map / CS Valley を、グループの一番下に加える。数を返す。
+
+        メイン地図の他のレイヤーを隠さないよう、チェックは外しておく。
+        """
+        added = 0
+        for file_name, label in _CS_PRODUCTS.values():
+            path = os.path.join(self._terrain_output_dir(), analysis_number, file_name)
+            if not os.path.isfile(path):
+                continue
+            lyr = QgsRasterLayer(path, label)
+            if not lyr.isValid():
+                continue
+            if write_styles:
+                self._apply_cs_map_style(lyr)
+                try:
+                    lyr.saveNamedStyle(os.path.splitext(path)[0] + ".qml")
+                except Exception:  # nosec B110  色は QGIS の既定で読める
+                    pass
+            QgsProject.instance().addMapLayer(lyr, False)
+            node = group.addLayer(lyr)
+            if node is not None:
+                node.setExpanded(False)
+                node.setItemVisibilityChecked(False)
+            added += 1
+        return added
 
     def _export_run_group(self, analysis_number, group_name, write_styles=True):
         """解析結果を、プラグイン管理外の永続グループとして書き出す。
@@ -10027,6 +10121,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         buffer_node.setExpanded(False)
                         buffer_node.setItemVisibilityChecked(True)
                     added += 1
+        if added:
+            added += self._add_run_cs_products(group, analysis_number, write_styles)
         if added == 0:
             root.removeChildNode(group)
             if write_styles:
@@ -10078,9 +10174,29 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._pre_run_display_state = self._capture_terrain_display_state()
         _pre_run_display_state = getattr(self, "_pre_run_display_state", {})
 
+        # ── Snap to Last Run: 上書きする解析と同じ範囲で計算する ──
+        # 上書きの自動再実行では、最初に決めた相手と使い回しの準備をそのまま使う
+        # （そのときには前回のフォルダが途中まで消えていることがある）。
+        _snap = None
+        if _retrying:
+            _snap = getattr(self, "_snap_pending", None)
+        else:
+            self._snap_pending = None
+        if _snap is None and _is_overwrite and self.chkSnapLastRun.isChecked():
+            _snap = self._snap_target()
+            if _snap is None:
+                self._update_snap_state()
+                self.lblAnalysisStatus.setVisible(True)
+                self.lblAnalysisStatus.setText(
+                    "Snap to Last Run is no longer available: the run to overwrite "
+                    "was not made from the current DEM.")
+                return
+
         # ── 解析面積チェック（プレビューキャンバス範囲） ──
+        # スナップでは前回と同じ範囲なので聞かない
         _limit_ha = self.cmbAreaLimit.currentData()
-        if _limit_ha and _limit_ha > 0 and not _retrying and not _refetched:
+        if (_limit_ha and _limit_ha > 0 and not _retrying and not _refetched
+                and _snap is None):
             try:
                 import math as _math
                 _ext = self.preview_canvas.extent()
@@ -10125,7 +10241,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         ) + DemBrowserDialog.REMOTE_DEM_SENTINELS
         _dem_path_cur = getattr(self, "_dem_path", "")
 
-        if _dem_path_cur in _TILE_SENTINELS:
+        # スナップでは前回の範囲が今の DEM に収まっている（_snap_target で確かめた）
+        if _dem_path_cur in _TILE_SENTINELS and _snap is None:
             _dem_outside = (
                 getattr(self, "_terrain_loader", None) is None
                 or self._canvas_outside_loader(self._terrain_loader)
@@ -10219,6 +10336,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         out_dir = self._terrain_output_dir()
 
         def _release_folder_layers(_folder):
+            self._release_cs_map_layers(force=True)  # CS Map / CS Valley のファイルも閉じる
             _proj = QgsProject.instance()
             _folder_norm = os.path.normcase(os.path.abspath(os.path.normpath(_folder)))
             _remove_ids = []
@@ -10385,24 +10503,32 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self.lblAnalysisStatus.setText(f"DEM CRS error: {e}")
             return
 
-        # プレビュー可視範囲でクリップ（キャンバスCRS → DEM CRS に変換してから渡す）
+        # プレビュー可視範囲でクリップ（キャンバスCRS → DEM CRS に変換してから渡す）。
+        # スナップでは前回切り出した範囲（DEM の画素の境）をそのまま使う：
+        # 1/4 画素だけ内側を渡すと、同じ画素の並びがちょうど切り出される。
+        from qgis.core import QgsCoordinateReferenceSystem as _QgsCRS
         try:
-            ext = self.preview_canvas.extent()
-            canvas_crs = self.preview_canvas.mapSettings().destinationCrs()
-            from qgis.core import QgsCoordinateReferenceSystem as _QgsCRS
-            dem_crs = _QgsCRS()
-            dem_crs.createFromWkt(loader.crs_wkt)
-            if dem_crs.isValid() and canvas_crs.isValid() and canvas_crs != dem_crs:
-                from qgis.core import QgsCoordinateTransform as _QgsCT
-                _xf = _QgsCT(canvas_crs, dem_crs, QgsProject.instance())
-                ext = _xf.transformBoundingBox(ext)
-            # 部分重なり検出（タイルソースは毎回再取得のためスキップ）
-            _partial_outside = (
-                _dem_path_cur not in _TILE_SENTINELS
-                and self._canvas_outside_loader(loader)
-            )
-            dem = loader.clip_to_extent(ext.xMinimum(), ext.yMinimum(),
-                                        ext.xMaximum(), ext.yMaximum())
+            if _snap is not None:
+                _q = abs(loader.gt[1]) * 0.25
+                _b = _snap["bounds"]
+                _partial_outside = False
+                dem = loader.clip_to_extent(_b[0] + _q, _b[1] + _q, _b[2] - _q, _b[3] - _q)
+            else:
+                ext = self.preview_canvas.extent()
+                canvas_crs = self.preview_canvas.mapSettings().destinationCrs()
+                dem_crs = _QgsCRS()
+                dem_crs.createFromWkt(loader.crs_wkt)
+                if dem_crs.isValid() and canvas_crs.isValid() and canvas_crs != dem_crs:
+                    from qgis.core import QgsCoordinateTransform as _QgsCT
+                    _xf = _QgsCT(canvas_crs, dem_crs, QgsProject.instance())
+                    ext = _xf.transformBoundingBox(ext)
+                # 部分重なり検出（タイルソースは毎回再取得のためスキップ）
+                _partial_outside = (
+                    _dem_path_cur not in _TILE_SENTINELS
+                    and self._canvas_outside_loader(loader)
+                )
+                dem = loader.clip_to_extent(ext.xMinimum(), ext.yMinimum(),
+                                            ext.xMaximum(), ext.yMaximum())
         except ValueError as e:
             self.lblAnalysisStatus.setVisible(True)
             self.lblAnalysisStatus.setText(f"DEM preparation error: {e}")
@@ -10422,6 +10548,15 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             if reply != QtWidgets.QMessageBox.StandardButton.Ok:
                 return
             self._partial_outside_warned = True
+
+        # 切り出した範囲（DEM の座標系、画素の境）を記録する。次に Snap to Last Run で
+        # 同じ範囲を切り出すのに使う。
+        _rows, _cols = dem.data.shape
+        _xs = (dem.gt[0], dem.gt[0] + _cols * dem.gt[1])
+        _ys = (dem.gt[3], dem.gt[3] + _rows * dem.gt[5])
+        _window = {"crs_wkt": loader.crs_wkt,
+                   "bounds": [min(_xs), min(_ys), max(_xs), max(_ys)]}
+        _dem_signature = self._file_signature(getattr(loader, "path", None))
 
         # Finalise the DEM grid before aligning DSM or removing previous runs.
         self.lblAnalysisStatus.setVisible(True)
@@ -10454,6 +10589,53 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 self.lblAnalysisStatus.setVisible(True)
                 self.lblAnalysisStatus.setText(f"DSM preparation error: {e}")
                 return
+
+        # ── 解析条件を写し取る ──
+        # 計算はワーカースレッドで行い、ワーカーは画面に触らない。ここで
+        # 写し取った値で計算し params.json も書くので、実行中に画面の値が
+        # 変わっても結果と記録はそろう。
+        if self.chkFlowMFD.isChecked():
+            _flow_method = "mfd"
+        elif self.chkFlowDinf.isChecked():
+            _flow_method = "dinf"
+        else:
+            _flow_method = "d8"
+        _p = {
+            "stability":     self.chkStability.isChecked(),
+            "valley":        self.chkValley.isChecked(),
+            "flow":          self.chkFlow.isChecked(),
+            "flow_method":   _flow_method,
+            "phi_deg":       self.spinPhiDeg.value(),
+            "c_kpa":         self.spinCKpa.value(),
+            "z_m":           self.spinZm.value(),
+            "m_sat":         self.spinMSat.value(),
+            "fs_thresh":     self.spinFsThresh.value(),
+            "twi_thresh":    self.spinTwiThresh.value(),
+            "min_area":      self.spinMinArea.value(),
+            "duration_h":    self.spinDuration.value(),
+            "rainfall_mmh":  self.spinRainfall.value(),
+            "total_mm":      self.spinTotalRainfall.value(),
+            "runoff":        self.spinRunoff.value(),
+            "velocity_coef": self.spinVelocityCoef.value(),
+            # CS Map / CS Valley は細かい DEM のときだけ（粗い DEM では作らない）
+            "cs_map":        self.chkCsMap.isChecked() and self._cs_products_allowed(),
+            "cs_valley":     self.chkCsValley.isChecked() and self._cs_products_allowed(),
+            "plugin_version": self._plugin_version(),
+            "dsm_info": _dsm_info,
+            "dem_preparation": dem.preparation,
+        }
+        _dem_path_for_params = (
+            getattr(self, "_dem_actual_path", None) or getattr(self, "_dem_path", ""))
+
+        _dsm_signature = (self._file_signature(_dsm_info.get("path"))
+                          if _dsm_info.get("status") == "aligned" else None)
+        # スナップのとき、条件の変わらない結果は前回のものを使う
+        if _snap is not None and "reuse" not in _snap:
+            _snap["reuse"] = self._reusable_groups(_snap, _p, _dsm_signature)
+        _reuse = list(_snap["reuse"]) if _snap is not None else []
+        _p["reuse"] = _reuse
+        if "flow" in _reuse:
+            _p["reused_flow_conditions"] = _snap["params"].get("flow_coefficients")
 
         # 解析シーケンス番号を決定（ファイル保存前に確定）
         seq = self._next_seq(self.chkOverwrite.isChecked())
@@ -10500,6 +10682,27 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             import re as _re
             import gc as _gc
             from qgis.PyQt.QtCore import QCoreApplication as _QCA
+            # 使い回す結果は、前回のフォルダを消す前に一時フォルダへ写しておく
+            if _reuse and not _snap.get("prepared"):
+                _tmp = os.path.join(out_dir, f".tmp_{seq}")
+                try:
+                    if os.path.exists(_tmp):
+                        _shutil.rmtree(_tmp)
+                    os.makedirs(_tmp)
+                    from .analysis_worker import REUSE_GROUPS as _RG
+                    for _key in _reuse:
+                        for _label, _name, _kind in _RG[_key][1]:
+                            _src = os.path.join(_snap["folder"], _name)
+                            if os.path.exists(_src):
+                                _shutil.copy2(_src, os.path.join(_tmp, _name))
+                    _snap["prepared"] = True
+                except OSError:
+                    # 写せなければ全部計算し直す
+                    _shutil.rmtree(_tmp, ignore_errors=True)
+                    _reuse[:] = []
+                    _snap["reuse"] = []
+                    _p["reuse"] = _reuse
+            self._snap_pending = _snap
             # Windows では表示中の GeoPackage がロックされるため、上書き削除に
             # 入る前に全表示ボタンを OFF にし管理レイヤを外す。
             self._unload_terrain_group(reset_controls=True)
@@ -10520,12 +10723,24 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 # 多い（SQLite/OGR は .gpkg を開くがフォルダは掴まない）。
                 _trash = os.path.join(out_dir, f".trash_{name}_{int(_time.time())}")
                 _cleared = False
-                try:
-                    os.rename(folder, _trash)
+                # 外した直後は、止めたプレビューの描画などがまだファイルを
+                # 少しの間つかんでいることがある。削除は途中まで消してから
+                # 失敗することがあるので、先に名前の変更を短い間隔で試し直す
+                # （名前の変更は、全部変わるか全く変わらないかのどちらか）。
+                _rename_err = None
+                for _r in range(10):
+                    try:
+                        os.rename(folder, _trash)
+                        _rename_err = None
+                        break
+                    except OSError as _re_err:
+                        _rename_err = _re_err
+                        _gc.collect()
+                        _QCA.processEvents()
+                        _time.sleep(0.2)
+                if _rename_err is None:
                     _shutil.rmtree(_trash, ignore_errors=True)  # 消えなければ残す
                     _cleared = True
-                except OSError:
-                    pass
                 for _attempt in range(30):
                     if _cleared:
                         break
@@ -10562,59 +10777,34 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                     return
                 # 2回目も駄目ならエラー表示して諦める
                 self._overwrite_retried = False
+                self._snap_pending = None
                 self._pre_run_display_state = {}
                 self.lblAnalysisStatus.setVisible(True)
                 self.lblAnalysisStatus.setText(_base_msg)
                 return
         tmp_folder = os.path.join(out_dir, f".tmp_{seq}")
-        if os.path.exists(tmp_folder):      # 中断残骸をクリア
+        # 中断残骸をクリア（使い回す結果を写してあるときは残す）
+        if os.path.exists(tmp_folder) and not (_reuse and _snap.get("prepared")):
             _shutil.rmtree(tmp_folder)
-        os.makedirs(tmp_folder)
-
-        # ── 解析条件を写し取る ──
-        # 計算はワーカースレッドで行い、ワーカーは画面に触らない。ここで
-        # 写し取った値で計算し params.json も書くので、実行中に画面の値が
-        # 変わっても結果と記録はそろう。
-        if self.chkFlowMFD.isChecked():
-            _flow_method = "mfd"
-        elif self.chkFlowDinf.isChecked():
-            _flow_method = "dinf"
-        else:
-            _flow_method = "d8"
-        _p = {
-            "stability":     self.chkStability.isChecked(),
-            "valley":        self.chkValley.isChecked(),
-            "flow":          self.chkFlow.isChecked(),
-            "flow_method":   _flow_method,
-            "phi_deg":       self.spinPhiDeg.value(),
-            "c_kpa":         self.spinCKpa.value(),
-            "z_m":           self.spinZm.value(),
-            "m_sat":         self.spinMSat.value(),
-            "fs_thresh":     self.spinFsThresh.value(),
-            "twi_thresh":    self.spinTwiThresh.value(),
-            "min_area":      self.spinMinArea.value(),
-            "duration_h":    self.spinDuration.value(),
-            "rainfall_mmh":  self.spinRainfall.value(),
-            "total_mm":      self.spinTotalRainfall.value(),
-            "runoff":        self.spinRunoff.value(),
-            "velocity_coef": self.spinVelocityCoef.value(),
-            "plugin_version": self._plugin_version(),
-            "dsm_info": _dsm_info,
-            "dem_preparation": dem.preparation,
-        }
-        _dem_path_for_params = (
-            getattr(self, "_dem_actual_path", None) or getattr(self, "_dem_path", ""))
+        os.makedirs(tmp_folder, exist_ok=True)
+        self._snap_pending = None
 
         # ── 進捗の段階（チェックされた解析だけ）と、前回実績からの見積もり ──
         _multi_flow = _flow_method in ("mfd", "dinf")
         _W = _ANALYSIS_STAGE_WEIGHTS
+        # 使い回すものは計算しないので段階に入れない
+        _do = {k: _p.get(k) and k not in _reuse
+               for k in ("stability", "valley", "flow", "cs_map", "cs_valley")}
         _stages = [
             ("prep", "Slope / hillshade", _W["prep"]),
-            ("routing", "Flow direction / accumulation", _W["routing"]),
         ]
-        if _p["stability"]:
+        if _do["cs_map"] or _do["cs_valley"]:
+            _stages.append(("cs", "CS Map / CS Valley", _W["cs"]))
+        if _do["valley"] or _do["flow"]:
+            _stages.append(("routing", "Flow direction / accumulation", _W["routing"]))
+        if _do["stability"]:
             _stages.append(("stability", "Slope stability", _W["stability"]))
-        if _p["valley"]:
+        if _do["valley"]:
             _stages.append((
                 "valley",
                 "Valley terrain (MFD)" if _flow_method == "mfd"
@@ -10622,7 +10812,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 else "Valley terrain",
                 _W["valley_multi"] if _multi_flow else _W["valley"],
             ))
-        if _p["flow"]:
+        if _do["flow"]:
             _stages.append(("flow", "Flow estimation", _W["flow"]))
         _stages.append(("integrate", "Overall risk index", _W["integrate"]))
         # 時間はほぼ有効セル数に比例する（NoData のセルはループに入らない）
@@ -10660,6 +10850,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             "btn_prog": _btn_prog,
             "release_folder_layers": _release_folder_layers,
             "project_changed": False,
+            "analysis_window": _window,
+            "dem_signature": _dem_signature,
+            "dsm_signature": _dsm_signature,
+            "reused": _reuse,
         }
         from .analysis_restore import capture
         self._analysis_ctx["restore_settings"] = capture(
@@ -10738,12 +10932,13 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     def _analysis_lock_widgets(self):
         """解析中に操作を止める部品（結果やフォルダの扱いとぶつかるもの）。"""
         return [
-            self.tabDataSettings,        # DEM/DSM の選択・CS Map / VS の書き出し
+            self.tabDataSettings,        # DEM/DSM の選択・CS Map Products・VS の書き出し
             self._grpAnalysisTypes,      # 解析の種類・流れ方向の方式
             self.tabParams,              # 解析パラメータ
             self._areaLimitControls,     # 面積の警告
             self.lblOutDir,              # 出力先
             self.chkOverwrite,
+            self.chkSnapLastRun,
             self._grpDisplayMgmt,        # 解析番号の切り替え・地形レイヤーの表示・Export
         ]
 
@@ -10762,6 +10957,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if worker is not None:
             if ctx is not None:
                 ctx["flow_conditions"] = worker.flow_conditions
+            worker.wait()  # done は run() の最後に届く。終わりきる前に破棄すると QGIS が落ちる
             worker.deleteLater()
         if ctx is None:
             return
@@ -10808,7 +11004,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
 
         # 計算にかかった時間を次回の見積もり用に残す（同じ解析の組み合わせごと）
         _elapsed_s = ctx["prog"].elapsed()
-        if ctx["n_cells"] > 0:
+        # 前回の結果を使い回した回は短く済むので、見積もりには使わない
+        if ctx["n_cells"] > 0 and not ctx.get("reused"):
             self._save_analysis_rate(ctx["rate_key"], _elapsed_s * 1e6 / ctx["n_cells"])
 
         # ── ファイル数が確定したので解析番号を決定し tmp_folder を1回だけリネーム ──
@@ -10821,7 +11018,16 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             "dem_path": ctx["dem_path"],
             "analyses": [k for k in ("stability", "valley", "flow") if _p[k]],
             "dem_preparation": _p.get("dem_preparation", {}),
+            # Snap to Last Run 用：計算した範囲・元の DEM/DSM・版
+            "analysis_window": ctx.get("analysis_window"),
+            "dem_signature": ctx.get("dem_signature"),
+            "dsm_signature": ctx.get("dsm_signature"),
+            "plugin_version": _p.get("plugin_version"),
         }
+        _params = {k: v for k, v in _params.items() if v is not None}
+        _cs = [k for k in ("cs_map", "cs_valley") if _p.get(k)]
+        if _cs:
+            _params["cs_products"] = _cs
         if _p["flow"]:
             _params.update({k: _p[k] for k in (
                 "duration_h", "rainfall_mmh", "total_mm", "runoff", "velocity_coef")})
@@ -10878,6 +11084,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if idx >= 0:
             with QSignalBlocker(self.cmbAnalysisNumber):
                 self.cmbAnalysisNumber.setCurrentIndex(idx)
+            self._active_analysis_key = analysis_number
         # 解析の結果を見る段階に入ったので取得範囲の網目は隠す（上で選択の
         # 通知を止めているので _on_analysis_number_changed は通らない）
         self._set_coverage_suppressed(True)
@@ -10889,11 +11096,20 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if not ctx["is_overwrite"]:
             self._create_terrain_group(analysis_number)
             self._restore_terrain_display_state(ctx["pre_run_display_state"])
+        # 作った CS Map / CS Valley を選択肢に出し、Set As Layer なら Tile Layer にする
+        self._refresh_layer_combos()
+        self._set_cs_product_as_layer(
+            [k for k in ("cs_map", "cs_valley") if _p.get(k)])
 
         self._update_analysis_condition_label(analysis_number)
         names = ", ".join(n for n, _, _ in saved)
         self.lblAnalysisStatus.setVisible(True)
         _text = f"Done [{analysis_number}] in {self._format_duration(_elapsed_s)}: {names}"
+        if ctx.get("reused"):
+            _labels = {"stability": "Slope Stability", "valley": "Valley Terrain",
+                       "flow": "Flow Estimation", "cs_map": "CS Map", "cs_valley": "CS Valley"}
+            _text += "\nReused from the last run: " + ", ".join(
+                _labels.get(k, k) for k in ctx["reused"])
         if warning:
             _text += f"\n{warning}"
         self.lblAnalysisStatus.setText(_text)
@@ -11004,6 +11220,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 else "valley_d8")
         if self.chkFlow.isChecked():
             parts.append("flow")
+        if self._cs_products_allowed() and (
+                self.chkCsMap.isChecked() or self.chkCsValley.isChecked()):
+            parts.append("cs")
         return "analysis_sec_per_mcell/" + "+".join(parts)
 
     def _load_analysis_rate(self, key):
@@ -11058,6 +11277,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._refresh_analysis_combo(select_latest=False)
         self._update_out_dir_label()
         self.apply_layer_display()
+        # 開いたプロジェクトの場所へ一度だけ合わせる（ロックで解析範囲に
+        # 固定しているときは動かさない）
+        self._sync_main_to_preview(force=self._lock_analysis_extent is None)
 
     def _save_settings(self):
         """レイヤー設定・解析パラメータを QSettings に保存する。"""
@@ -11099,7 +11321,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         s.setValue("filter_state_flow_tc", self._filter_state_tc)
         s.setValue("chk_overwrite",       self.chkOverwrite.isChecked())
         s.setValue("chk_cs_map_add_tile", self.chkCsMapAddTile.isChecked())
-        s.setValue("chk_cs_map_overwrite_same_loc", self.chkCsMapOverwriteSameLoc.isChecked())
+        s.setValue("chk_cs_map",          self.chkCsMap.isChecked())
+        s.setValue("chk_cs_valley",       self.chkCsValley.isChecked())
+        s.setValue("chk_cs_prefer_valley", self.chkCsPreferValley.isChecked())
         s.setValue("chk_stability",       self.chkStability.isChecked())
         s.setValue("chk_valley",          self.chkValley.isChecked())
         s.setValue("chk_flow",            self.chkFlow.isChecked())
@@ -11171,6 +11395,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 idx = combo.findData(val)
                 if idx >= 0:
                     combo.setCurrentIndex(idx)
+                    continue
+                if val.startswith(_CS_MAP_CHOICE_PREFIX):
+                    # 解析を選んでから出てくる。出てきたら選ぶ
+                    self._cs_wanted[key] = val
                     continue
             # ID が見つからない場合は name で復元
             name_key = key.replace("_id", "_name")
@@ -11256,6 +11484,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 idx = combo.findData(saved)
                 if idx >= 0:
                     combo.setCurrentIndex(idx)
+                elif saved.startswith(_CS_MAP_CHOICE_PREFIX):
+                    self._cs_wanted[key] = saved  # 解析を選んでから出てくる
 
         # DEM/DSM は終了時の共通設定ではなく、プロジェクトの成功記録から復元する。
         _fb = s.value("flow_buffer_state", "off")
@@ -11298,7 +11528,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._sync_flow_aux_controls()
         self.chkOverwrite.setChecked(    b("chk_overwrite",   True))
         self.chkCsMapAddTile.setChecked(b("chk_cs_map_add_tile", True))
-        self.chkCsMapOverwriteSameLoc.setChecked(b("chk_cs_map_overwrite_same_loc", True))
+        self.chkCsMap.setChecked(b("chk_cs_map", False))
+        self.chkCsValley.setChecked(b("chk_cs_valley", False))
+        self.chkCsPreferValley.setChecked(b("chk_cs_prefer_valley", False))
         self.chkStability.setChecked(    b("chk_stability",   True))
         self.chkValley.setChecked(       b("chk_valley",      True))
         self.chkFlow.setChecked(         b("chk_flow",        False))
@@ -11328,7 +11560,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self.spinVelocityCoef.setValue(   f("spin_velocity_coef",     0.3))
 
         s.endGroup()
-        self._update_cs_map_export_state()
+        self._update_cs_products_state()
 
     def closeEvent(self, event):
         if not self._confirm_close_during_analysis():
@@ -11341,6 +11573,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._save_settings()
         self._save_layer_settings_to_project()  # レイヤー設定をプロジェクトにも保存
         self._unload_terrain_group()
+        self._release_cs_map_layers(force=True)
         try:
             QgsProject.instance().readProject.disconnect(self._on_project_read)
         except Exception:  # nosec B110
@@ -11364,7 +11597,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             pass
         if self.iface is not None:
             try:
-                self.iface.mapCanvas().extentsChanged.disconnect(self._on_main_canvas_changed)
+                self.iface.mapCanvas().destinationCrsChanged.disconnect(self._on_main_crs_changed)
             except Exception:  # nosec B110
                 pass
         # 開き直したときに initialize_window_mode でつなぎ直す

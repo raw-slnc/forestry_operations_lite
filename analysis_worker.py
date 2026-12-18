@@ -22,6 +22,25 @@ from .terrain import integration as ti
 from .terrain import result_writer as rw
 
 
+# Snap to Last Run で前回の結果を使い回せるまとまり:
+# 種類 → (前回と同じでなければならない解析条件, ファイル (表示名, ファイル名, 種類))。
+# 最初のファイルが無ければ使い回さない（残りは無いこともある）。
+REUSE_GROUPS = {
+    "stability": (("phi_deg", "c_kpa", "z_m", "m_sat", "fs_thresh"), (
+        ("Slope Stability FS", "stability_fs.tif", "raster"),
+        ("Unstable zones", "unstable_zones.gpkg", "vector"))),
+    "valley": (("flow_method", "twi_thresh", "min_area"), (
+        ("TWI", "twi.tif", "raster"),
+        ("Valley Terrain", "valley_zones.gpkg", "vector"))),
+    "flow": (("duration_h", "rainfall_mmh", "total_mm", "runoff", "velocity_coef"), (
+        ("Time load Tc[h]", "tc.tif", "raster"),
+        ("Peak load Qp[m³/s]", "flow_peak.tif", "raster"),
+        ("Mean load Qm[m³/s]", "flow_mean.tif", "raster"))),
+    "cs_map": ((), (("CS Map", "cs_map.tif", "raster"),)),
+    "cs_valley": ((), (("CS Valley", "cs_valley.tif", "raster"),)),
+}
+
+
 class AnalysisCancelled(Exception):
     """解析の中止（ワーカー内部用）。"""
 
@@ -76,6 +95,18 @@ class TerrainAnalysisWorker(QThread):
                 self.progress.emit(f)
         return _cb
 
+    def _reused(self, key, saved):
+        """key の結果を前回から使い回すなら（一時フォルダへ写してある）、saved に
+        加えて True を返す。"""
+        if key not in self._p.get("reuse", ()):
+            return False
+        import os
+        for label, name, kind in REUSE_GROUPS[key][1]:
+            path = os.path.join(self._tmp, name)
+            if os.path.exists(path):
+                saved.append((label, path, kind))
+        return True
+
     def run(self):
         saved = []
         try:
@@ -121,7 +152,34 @@ class TerrainAnalysisWorker(QThread):
                               overwrite=True)
         saved.append(("Elevation Background", path, "raster"))
 
-        if p["stability"] or p["valley"] or p["flow"]:
+        # ── CS Map / CS Valley（チェックしたときだけ。解析と同じ DEM から） ──
+        cs_todo = [k for k in ("cs_map", "cs_valley")
+                   if p.get(k) and not self._reused(k, saved)]
+        if cs_todo:
+            self._stage("cs")
+            from .terrain.cs_map import compute_cs_map
+            rgba = compute_cs_map(dem.data, dem.cell_size)
+            self._prog()(0.6)
+            if "cs_map" in cs_todo:
+                path = rw.save_rgba_raster(rgba, dem.gt, dem.crs_wkt, tmp_folder,
+                                           "cs_map", overwrite=True)
+                saved.append(("CS Map", path, "raster"))
+            if "cs_valley" in cs_todo:
+                from .terrain.cs_valley import cs_valley
+                path = rw.save_rgba_raster(cs_valley(rgba, dem.cell_size), dem.gt,
+                                           dem.crs_wkt, tmp_folder, "cs_valley",
+                                           overwrite=True)
+                saved.append(("CS Valley", path, "raster"))
+            del rgba
+            self._prog()(1.0)
+
+        # 使い回すものは計算しない（集水は沢地形と流量だけが使う）
+        do_stability = p["stability"] and not self._reused("stability", saved)
+        do_valley = p["valley"] and not self._reused("valley", saved)
+        do_flow = p["flow"] and not self._reused("flow", saved)
+        if p["flow"] and not do_flow:
+            self.flow_conditions = p.get("reused_flow_conditions")
+        if do_valley or do_flow:
             self._stage("routing")
             fdir = ta.d8_flow_direction(dem.data)
             self._prog()(0.05)
@@ -129,7 +187,7 @@ class TerrainAnalysisWorker(QThread):
                                          progress_cb=self._prog(0.05, 1.0))
 
         # ── 斜面安定解析 ──
-        if p["stability"]:
+        if do_stability:
             self._stage("stability")
             fs = ta.stability_fs(
                 slope,
@@ -151,7 +209,7 @@ class TerrainAnalysisWorker(QThread):
                 saved.append(("Unstable zones", path, "vector"))
 
         # ── 沢地形判定（TWI） ──
-        if p["valley"]:
+        if do_valley:
             self._stage("valley")
             # MFD/D∞ は集水ループが段階の約95%（実測）。D8 はポリゴン化が大半。
             poly0 = 0.95 if multi_flow else 0.02
@@ -182,7 +240,7 @@ class TerrainAnalysisWorker(QThread):
                 saved.append(("Valley Terrain", path, "vector"))
 
         # ── 流量推測（修正合理式 + 到達時間 Tc ルーティング） ──
-        if p["flow"]:
+        if do_flow:
             self._stage("flow")
             # DEM の高さの刻みでできた平らな並びを、±0.0001 m の幅だけでほどいてから流す
             # （斜面安定・TWI は元の DEM のまま）。scipy が無ければ元の DEM で計算する。
