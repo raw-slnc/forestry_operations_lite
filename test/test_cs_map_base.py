@@ -1,7 +1,8 @@
 """CS Map / CS Valley are made with the analysis and kept in its run folder.
 
-They are offered in Layer Settings for the selected analysis and drawn only
-in the preview: the plugin keeps the layers, the project does not.
+They are offered in Layer Settings for the selected analysis and drawn by the
+plugin in the preview. The run's group in the Layers panel holds a copy of each,
+checked while the preview draws it.
 """
 import os
 import tempfile
@@ -109,13 +110,42 @@ class CsProductsTests(unittest.TestCase):
         self.choose("0003")
         self.assertEqual(self.offered(self.w.cmbTileLayer), [])
 
-    def test_drawn_in_the_preview_but_not_added_to_the_project(self):
+    def group_cs(self):
+        """CS copies in the selected run's group: source → checked."""
+        group = self.w._terrain_layer_group
+        if group is None:
+            return {}
+        return {n.layer().source(): n.itemVisibilityChecked() for n in group.findLayers()
+                if n.layer() is not None and os.path.basename(n.layer().source()).startswith("cs_")}
+
+    def test_drawn_in_the_preview_and_shown_in_the_run_group(self):
         self.choose("0001")
         self.pick(self.w.cmbTileLayer, CS_MAP)
         self.assertIn(self.files["1map"], self.drawn_sources())
-        self.assertNotIn(self.files["1map"], self.project_sources())
+        # a copy shows it in the run's group, not as another Layer Settings choice
+        self.assertEqual(self.group_cs(),
+                         {self.files["1map"]: True, self.files["1valley"]: False})
+        node = self.w._terrain_layer_group.findLayer(
+            self.w._cs_group_layer_ids[self.files["1map"]])
+        tile_ids = [self.w.cmbTileLayer.itemData(i) for i in range(self.w.cmbTileLayer.count())]
+        self.assertNotIn(node.layerId(), tile_ids)
+        # the preview draws its own layer, so the copy can go without harm
+        self.assertNotIn(node.layerId(), [lyr.id() for lyr in self.preview.layers()])
         self.colour()  # the first grab lays out the window
         self.assertEqual(self.colour(), "#c81e1e")
+        # not drawn any more: unchecked, but kept in the group
+        self.pick(self.w.cmbTileLayer, "")
+        self.assertEqual(self.group_cs(),
+                         {self.files["1map"]: False, self.files["1valley"]: False})
+        self.assertNotIn(self.files["1map"], self.drawn_sources())
+
+    def test_the_run_group_follows_the_selected_analysis(self):
+        self.choose("0001")
+        self.pick(self.w.cmbTileLayer, CS_MAP)
+        self.choose("0002")
+        self.assertEqual(self.group_cs(), {self.files["2map"]: True})
+        self.choose("0003")  # no CS Map there
+        self.assertEqual(self.group_cs(), {})
 
     def test_switching_analysis_draws_that_analysis_s_file(self):
         self.choose("0001")
@@ -168,6 +198,13 @@ class CsProductsTests(unittest.TestCase):
         self.w._set_cs_product_as_layer(["cs_map"])  # CS Valley was not made
         self.assertEqual(self.w.cmbTileLayer.currentData(), CS_MAP)
         self.assertIn(self.files["1map"], self.drawn_sources())
+        # 描画のオン・オフは変えない：表示ボタンがオフなら、オフのまま
+        self.pick(self.w.cmbTileLayer, "")
+        self.w.btnTileLayerVis.setChecked(False)
+        self.w._set_cs_product_as_layer(["cs_map"])
+        self.assertEqual(self.w.cmbTileLayer.currentData(), CS_MAP)
+        self.assertFalse(self.w.btnTileLayerVis.isChecked())
+        self.assertNotIn(self.files["1map"], self.drawn_sources())
         self.pick(self.w.cmbTileLayer, "")
         self.w.chkCsMapAddTile.setChecked(False)
         self.w._set_cs_product_as_layer(["cs_map", "cs_valley"])

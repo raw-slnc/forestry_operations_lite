@@ -61,7 +61,9 @@ class _DsmPreparationCancelled(Exception):
 _ANALYSIS_STAGE_WEIGHTS = {
     "prep":         0.25,  # 斜度・SHC・陰影・標高の計算と保存
     "cs":           0.6,   # CS Map / CS Valley（チェックしたときだけ）
-    "routing":      0.7,   # D8 流向・集水
+    "routing":      0.05,  # D8 流向（Flow だけのとき）
+    "routing_valley": 1.8,  # 上に沢地形用の窪地埋め（集水の約1.6倍、実測）・D8 集水を足したもの
+    "routing_fill": 1.15,  # MFD/D∞ のとき：窪地埋めだけ（集水は valley_multi）
     "stability":    2.3,   # FS ＋ 不安定域のポリゴン化
     "valley":       0.5,   # TWI ＋ 沢地形のポリゴン化（D8）
     "valley_multi": 9.0,   # 上に MFD/D∞ の分配率・集水を足したもの
@@ -1673,11 +1675,28 @@ class ForestryOperationsLiteWindow(QtWidgets.QMainWindow):
         が起きたら、コンテンツ側の Fullscreen チェックボックスを実状態へ追従させる。
         WindowStateChange はトップレベルであるこのウィンドウ側で受け取る。"""
         super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            # 後ろに回った: 移った先が決まってから見る（FOL の中の窓なら何もしない）
+            QTimer.singleShot(0, self._on_left_behind)
+        if event.type() == QEvent.Type.WindowStateChange and self.isMinimized():
+            self.content._expand_run_group_in_panel()
         if event.type() == QEvent.Type.WindowStateChange:
             cb = getattr(self.content, "chkFullscreen", None)
             if cb is not None:
                 with QSignalBlocker(cb):
                     cb.setChecked(self.isMaximized())
+
+    def _on_left_behind(self):
+        """FOL の窓から別の窓（QGIS 本体・ほかのアプリ）へ移ったら、Run のグループを開く。"""
+        if self.isActiveWindow():
+            return
+        active = QtWidgets.QApplication.activeWindow()
+        widget = active
+        while widget is not None:
+            if widget is self:
+                return  # FOL の中の確認の窓など
+            widget = widget.parentWidget()
+        self.content._expand_run_group_in_panel()
 
     def closeEvent(self, event):
         # コンテンツ側の後片付け（設定保存・シグナル切断等）をそのまま再利用する。
@@ -1736,6 +1755,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
     def _active_analysis_key(self, key):
         changed = key != getattr(self, "_active_analysis_key_value", None)
         self._active_analysis_key_value = key
+        self._update_close_run_state()
         if not changed:
             return
         timer = getattr(self, "_cs_choices_timer", None)
@@ -1919,8 +1939,6 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._build_extended_ui()
         self._connect_extended_signals()
         self._refresh_layer_combos()
-        QgsProject.instance().layersAdded.connect(self._refresh_layer_combos)
-        QgsProject.instance().layersRemoved.connect(self._refresh_layer_combos)
         # プロジェクトの開く・保存・クリア（closeEvent で外し、開き直すときに
         # initialize_window_mode でつなぎ直す）
         self._project_signals_connected = False
@@ -1928,6 +1946,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._load_settings()
         self._restore_last_analysis_settings()
         self._restore_layer_combos_from_project()  # プロジェクト組み込み設定を優先適用
+        # 前から残っている Run のグループは、開くか聞くまで片付けない
+        self._hold_previous_run_groups()
         # 起動時点で既存の解析結果を選択可能にする（呼ばないと解析番号コンボが
         # 空のままで、読込ボタンもグレーアウトしたまま = 起動直後は選択できない）
         self._refresh_analysis_combo(select_latest=False)
@@ -2119,7 +2139,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
 
         # 解析番号セレクタ（解析データの表示管理 Row1）
         self.cmbAnalysisNumber = QtWidgets.QComboBox()
-        self.cmbAnalysisNumber.addItem("Select run", None)
+        self.cmbAnalysisNumber.addItem("Select Run", None)
         self.cmbAnalysisNumber.setFixedWidth(180)
         self.cmbAnalysisNumber.setToolTip("Select analysis run to display")
         self.btnRefreshAnalysis = QtWidgets.QPushButton("↺")
@@ -2302,8 +2322,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self.chkCsMapAddTile = QtWidgets.QCheckBox("Set As Layer")
         self.chkCsMapAddTile.setChecked(True)
         self.chkCsMapAddTile.setToolTip(
-            "After Run Analysis, set the new CS Map or CS Valley as Layer Settings > Tile Layer\n"
-            "and show it in the preview. It is not added to the QGIS layers or the main map.")
+            "After Run Analysis, set the new CS Map or CS Valley as Layer Settings > Tile Layer.\n"
+            "It does not turn the Tile Layer display on: it is drawn in the preview when that is on.\n"
+            "It also appears in the CS group inside the run's Run group in the Layers panel.")
         self.chkCsPreferValley = QtWidgets.QCheckBox("Prefer CS Valley")
         self.chkCsPreferValley.setToolTip(
             "When both are created, Set As Layer uses CS Valley instead of CS Map.")
@@ -2666,6 +2687,14 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         dm_row1.setSpacing(4)
         dm_row1.addWidget(self.cmbAnalysisNumber)
         dm_row1.addWidget(self.btnRefreshAnalysis)
+        # 選んだ解析のレイヤーを片付けるボタン（ファイルは消さない）。Export to Project の左
+        self.btnCloseRun = QtWidgets.QPushButton("Close Run")
+        self.btnCloseRun.setToolTip(
+            "Remove the selected run's layers from the project and go back to Select Run.\n"
+            "The run's files are kept; choose it again to show it.")
+        self.btnCloseRun.setEnabled(False)
+        self.btnCloseRun.clicked.connect(self._close_run)
+        dm_row1.addWidget(self.btnCloseRun)
         # 選んだ解析をプロジェクトへ書き出すボタンは、選択欄・更新ボタンのすぐ右
         dm_row1.addWidget(self.btnExport)
         # 本体地図との位置合わせ（押したときだけ）。アイコンは QGIS の印刷
@@ -2826,7 +2855,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
 
         # 解析読込セクションはプレビュー上部の「解析データの表示管理」バーに移動済み。
         # chkLoad* / spinOpacity* / lblLoadStatus は _build_extended_ui で先行作成。
-        self._loaded_terrain_layers = {}   # key → [layer_id, ...]
+        self._loaded_terrain_layers = {}   # key → [layer_id, ...]（表示中のもの）
+        # Run のグループに入れた解析のレイヤー（表示していないものも）: パス → (layer_id, key)
+        self._run_layers = {}
         self._terrain_cycle_state = {}     # key → int (-1=非表示, 0..N-1=表示中ファイル番号)
         self._skip_dissolve_high_risk_runs = set()
         self._filter_state = {"wetland": "off", "flow": "off"}  # off/low/mid
@@ -2844,6 +2875,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._orig_base_opacity = {}       # layer_id → 元 opacity（Layer Settings 選択レイヤーの復元用）
         self._cs_map_layers = {}           # パス → プロジェクトに入れない CS Map / CS Valley のレイヤー
         self._cs_wanted = {}               # 今の解析に無い、選んでいた CS Map / CS Valley
+        self._cs_group_layer_ids = {}      # パス → Run のグループに出した CS の写し（プロジェクトのレイヤー）
+        self._cs_suspended = 0             # >0 の間は CS のファイルを開かない（フォルダを消す・移すとき）
+        self._held_run_groups = []         # 前から残っている Run のグループ（開くか聞くまで残す）
 
         # --- 解析種別 ---
         grpTypes = QtWidgets.QGroupBox("Analysis Types")
@@ -2888,6 +2922,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             ps_lay.addWidget(w, row, 1)
             _hl = QtWidgets.QLabel(hint)
             _hl.setStyleSheet("color:#888;font-size:8pt;margin-bottom:10px;")
+            # 折り返しを付けて、幅に合わせた高さで測られるようにする（付けないと
+            # Slope を開いているときだけ、タブ全体が他のタブより高く見積もられる）
+            _hl.setWordWrap(True)
             ps_lay.addWidget(_hl, row + 1, 0, 1, 2)
         ps_lay.setRowStretch(len(_ps_defs) * 2, 1)
 
@@ -3305,6 +3342,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             for lid in ids
         }
         terrain_ids.update(getattr(self, "_flow_buffer_layer_ids", []))
+        # Run のグループのレイヤー（CS の写し・前に開いていた解析の残り）も出さない
+        terrain_ids.update(getattr(self, "_cs_group_layer_ids", {}).values())
+        for _grp in self._run_groups_in_project():
+            terrain_ids.update(n.layerId() for n in _grp.findLayers())
         # mapLayers().values() はプロジェクトへの登録順であり、レイヤーパネル
         # の見た目の並びとは一致しないため、レイヤーツリーを辿った順序を使う。
         for node in QgsProject.instance().layerTreeRoot().findLayers():
@@ -3589,7 +3630,6 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if self.preview_canvas is None:
             return
         if self.preview_canvas.width() == 0 or self.preview_canvas.height() == 0:
-            from qgis.PyQt.QtCore import QTimer
             QTimer.singleShot(50, self._finish_init)
             return
 
@@ -3626,6 +3666,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._update_preview_status()
         self._schedule_remote_coverage_update()
         self._schedule_post_init_apply()
+        QTimer.singleShot(0, self._offer_previous_run)  # 前の解析のレイヤーが残っていれば聞く
 
     def _schedule_post_init_apply(self):
         if self._post_init_scheduled:
@@ -3659,6 +3700,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if self._project_signals_connected:
             return False
         proj = QgsProject.instance()
+        # レイヤーの追加・削除で Layer Settings の選択肢を合わせる（閉じている間は
+        # 受けない：閉じた画面が描き直して CS のファイルをつかんだままにしないよう）
+        proj.layersAdded.connect(self._refresh_layer_combos)
+        proj.layersRemoved.connect(self._refresh_layer_combos)
         # プロジェクトを開いた後にもレイヤー選択を復元する
         proj.readProject.connect(self._on_project_read)
         # プロジェクト保存時に出力先ラベル更新 + レイヤー設定をプロジェクトへ書込
@@ -3681,6 +3726,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # （プロジェクトを開いたときと同じ処理）。起動直後はつないであるので何もしない。
         if self._connect_project_signals(include_main_canvas=True):
             self._on_project_read()
+            self._reapply_run_display()
         standalone = True
         QSettings().setValue("forestry_operations_lite/standalone_window", True)
         with QSignalBlocker(self.chkStandaloneWindow):
@@ -3995,6 +4041,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         )
         # 選ばれなくなった CS Map / CS Valley はファイルを閉じる（描き替えた後なので外せる）
         self._release_cs_map_layers(keep=self._selected_cs_map_paths())
+        # プレビューに描いている CS Map / CS Valley は、Run のグループにも出す
+        self._sync_cs_group_layers([lyr for lyr in (bg, tile) if lyr is not None])
         # 並びが前と同じだと layersChanged が来ない（レイヤーを消したときはキャンバスが
         # 先に外していることがある）ので、凡例はここで必ず作り直す
         self._update_preview_legend()
@@ -4088,6 +4136,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if not layer_id:
             return None
         if layer_id.startswith(_CS_MAP_CHOICE_PREFIX):
+            if getattr(self, "_cs_suspended", 0):
+                return None  # フォルダを消している間はファイルを開かない
             path = self._cs_product_path(layer_id[len(_CS_MAP_CHOICE_PREFIX):])
             return self._cs_map_layer(path) if path else None
         return QgsProject.instance().mapLayer(layer_id)
@@ -4159,6 +4209,75 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         for p in drop:
             del layers[p]
 
+    def _sync_cs_group_layers(self, shown):
+        """プレビューに描いている CS Map / CS Valley を、Run のグループにも出す。
+
+        グループに入れるのは写し（同じファイルの別のレイヤー）。プレビューの
+        レイヤーとは別なので、レイヤーパネルで消されてもプレビューは困らない。
+        グループは解析を選んだときに作られるので、ここでは作らない（無ければ出さない）。
+        Named Export は自分のグループに CS を持っているので対象外。
+        """
+        if getattr(self, "_cs_group_syncing", False):
+            return
+        self._cs_group_syncing = True
+        try:
+            proj = QgsProject.instance()
+            ids = getattr(self, "_cs_group_layer_ids", None)
+            if ids is None:
+                ids = self._cs_group_layer_ids = {}
+            for path, lid in list(ids.items()):
+                if proj.mapLayer(lid) is None:  # グループごと外された・手で消された
+                    del ids[path]
+            group = self._terrain_layer_group
+            key = getattr(self, "_active_analysis_key", None)
+            want = []
+            if (key and self._archive_name(key) is None
+                    and not getattr(self, "_cs_suspended", 0) and group is not None):
+                try:
+                    group_ok = (group.customProperty(self._GROUP_PROP) == "1"
+                                and group.customProperty(self._RUN_KEY_PROP) in (key, None, ""))
+                except RuntimeError:
+                    group_ok = False
+                if group_ok:
+                    # 解析の CS は全部入れ、プレビューに描いているものだけチェックする
+                    by_layer = {id(lyr): p for p, lyr in getattr(self, "_cs_map_layers", {}).items()}
+                    shown_paths = {by_layer.get(id(lyr)) for lyr in shown} - {None}
+                    for kind, (_file, name) in _CS_PRODUCTS.items():
+                        path = self._cs_product_path(kind)
+                        if path:
+                            want.append((path, name, path in shown_paths))
+            wanted_paths = {p for p, _n, _c in want}
+            for path in [p for p in ids if p not in wanted_paths]:
+                lid = ids.pop(path)
+                if proj.mapLayer(lid) is not None:
+                    proj.removeMapLayer(lid)
+            default_opacity = self.spinTileOpacity.value() / 100.0
+            for path, name, checked in want:
+                opacity = default_opacity
+                lyr = proj.mapLayer(ids.get(path, ""))
+                if lyr is None:
+                    lyr = QgsRasterLayer(path, name)
+                    if not lyr.isValid():
+                        continue
+                    self._apply_cs_map_style(lyr)
+                    proj.addMapLayer(lyr, False)
+                    node = self._subgroup(group, "cs").addLayer(lyr)  # 下地なので一番下
+                    if node is not None:
+                        node.setExpanded(False)
+                        node.setItemVisibilityChecked(False)
+                    ids[path] = lyr.id()
+                if checked:
+                    src = next((s for s in shown
+                                if getattr(self, "_cs_map_layers", {}).get(path) is s), None)
+                    if src is not None:
+                        opacity = src.opacity()
+                if abs(lyr.opacity() - opacity) > 1e-9:
+                    lyr.setOpacity(opacity)
+                    lyr.triggerRepaint()
+                self._set_run_layer_checked(lyr.id(), checked)
+        finally:
+            self._cs_group_syncing = False
+
     def _selected_cs_map_paths(self):
         paths = []
         for combo in (self.cmbBackgroundLayer, self.cmbTileLayer):
@@ -4187,7 +4306,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             return
         self._cs_wanted.pop("tile_layer_id", None)
         self.cmbTileLayer.setCurrentIndex(index)
-        self.btnTileLayerVis.setChecked(True)
+        # 描画のオン・オフ（Tile Layer の表示ボタン）は変えない
         self._save_layer_settings_to_project()
         self.apply_layer_display()
 
@@ -4271,16 +4390,16 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             return
 
         if base_name == "valley_zones":
-            # Layer 0: 青半透明塗り + 暗アウトライン（青は少し水色寄り）
+            # Layer 0: 青半透明塗り + 暗アウトライン
             sl0 = symbol.symbolLayer(0)
             if sl0:
-                sl0.setColor(QColor(30, 150, 220, 120))
+                sl0.setColor(QColor(30, 80, 220, 120))
                 sl0.setStrokeColor(QColor(35, 35, 35, 255))
                 sl0.setStrokeWidth(0.26)
             # Layer 1: 外周グロー（塗りなし、青半透明の太いアウトライン）
             sl1 = QgsSimpleFillSymbolLayer()
             sl1.setBrushStyle(Qt.BrushStyle.NoBrush)
-            sl1.setStrokeColor(QColor(30, 150, 220, 52))
+            sl1.setStrokeColor(QColor(30, 80, 220, 52))
             sl1.setStrokeWidth(6)
             sl1.setStrokeWidthUnit(QgsUnitTypes.RenderUnit.RenderPixels)
             symbol.appendSymbolLayer(sl1)
@@ -5329,9 +5448,17 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             finally:
                 self._end_terrain_project_update("apply_flow_buffer.add_blur")
 
-            # flow レイヤーの直下に挿入
+            # flow レイヤーの直下に挿入（1種類ずつのグループがあればその中）
             group = self._terrain_layer_group
-            if group is not None:
+            source_node = group.findLayer(lid) if group is not None else None
+            holder = source_node.parent() if source_node is not None else None
+            if (isinstance(holder, QgsLayerTreeGroup)
+                    and holder.customProperty(self._SUBGROUP_PROP) == self._LAYER_HOLDER):
+                node = holder.addLayer(blur_lyr)
+                if node is not None:
+                    node.setExpanded(False)
+                    node.setItemVisibilityChecked(True)
+            elif group is not None:
                 children = group.children()
                 pos = 0
                 for i, child in enumerate(children):
@@ -5563,6 +5690,14 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # ランク > rank の既存レイヤ数 = そのぶん下に挿入位置をずらす
         insert_pos = 0
         for child in children:
+            if isinstance(child, QgsLayerTreeGroup):
+                sub_key = child.customProperty(self._SUBGROUP_PROP)
+                sub_rank = self._KEY_RANK.get(sub_key, -3)  # CS は一番下
+                if sub_key == key:
+                    break
+                if sub_rank > rank:
+                    insert_pos += 1
+                continue
             if not hasattr(child, 'layerId'):
                 continue
             child_lid = child.layerId()
@@ -5570,10 +5705,16 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 if self._KEY_RANK.get("flow", 0) > rank:
                     insert_pos += 1
                 continue
-            for k, lids in self._loaded_terrain_layers.items():
-                if child_lid in lids and self._KEY_RANK.get(k, 0) > rank:
-                    insert_pos += 1
-                    break
+            child_key = next((k for lid, k in getattr(self, "_run_layers", {}).values()
+                              if lid == child_lid), None)
+            if child_key is None:
+                child_key = next((k for k, lids in self._loaded_terrain_layers.items()
+                                  if child_lid in lids), None)
+            if child_key is not None and self._KEY_RANK.get(child_key, 0) > rank:
+                insert_pos += 1
+        if key in ("flow", "integrated"):
+            self._add_result_layer(group, key, lyr, insert_pos)
+            return
         group.insertChildNode(insert_pos, QgsLayerTreeLayer(lyr))
         node = group.findLayer(lyr.id())
         if node:
@@ -5770,12 +5911,21 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         return result
 
     def _set_named_export_node_visible(self, node, visible):
-        """Named Exportのベースレイヤーと、その直近サブグループを切り替える。"""
+        """Named Exportのレイヤーを出す・消す（親の小グループも合わせる）。
+
+        前の版で書き出した、Buffer のある流量だけを小グループに入れた形にも使える。
+        """
         group = self._terrain_layer_group
         parent = node.parent()
-        node.setItemVisibilityChecked(bool(visible))
-        if parent is not None and parent is not group and isinstance(parent, QgsLayerTreeGroup):
+        if (isinstance(parent, QgsLayerTreeGroup) and parent is not group
+                and parent.customProperty(self._SUBGROUP_PROP) is None):
+            # 前の版の形: レイヤーと、その直近のグループを同じにする
+            node.setItemVisibilityChecked(bool(visible))
             parent.setItemVisibilityChecked(bool(visible))
+            if visible and group is not None:
+                group.setItemVisibilityChecked(True)
+            return
+        self._set_tree_layer_visible(node, visible, group)
 
     def _set_named_export_base_visible(self, base_name, node, visible):
         """ベースレイヤーと対応する永続バッファを同じ表示状態にする。"""
@@ -5981,6 +6131,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._begin_terrain_project_update(f"cycle_terrain_layer.remove_old.{key}")
         try:
             for lid in self._loaded_terrain_layers.pop(key, []):
+                if self._hide_run_layer(lid):
+                    continue  # グループに残してチェックを外すだけ
                 if proj.mapLayer(lid):
                     proj.removeMapLayer(lid)
                     removed_ids.append(lid)
@@ -6041,31 +6193,26 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
 
         load_index = 0 if key == "integrated" else next_state
         base_name, label, kind, path = available[load_index]
-        lyr = (QgsRasterLayer(path, label) if kind == "raster"
-               else QgsVectorLayer(path, label, "ogr"))
+        lyr = self._run_layer(path)  # グループに入れてあるもの
+        reused = lyr is not None
+        if not reused:
+            lyr = (QgsRasterLayer(path, label) if kind == "raster"
+                   else QgsVectorLayer(path, label, "ogr"))
         if lyr.isValid():
-            opacity = self._opacity_spinbox(key).value() / 100.0
+            self._style_terrain_layer(key, base_name, kind, lyr)
             if kind == "raster":
-                if base_name == "hillshade":
-                    self._apply_hillshade_style(lyr)
-                else:
-                    filter_mode = (
-                        self._flow_filter_state(base_name)
-                        if key == "flow" else self._filter_state.get(key, "off")
-                    )
-                    self._apply_raster_color(lyr, base_name, filter_mode)
                 self._loaded_terrain_basenames[key] = base_name
-                lyr.renderer().setOpacity(opacity)
-                lyr.setOpacity(opacity)
+            if reused:
+                self._set_run_layer_checked(lyr.id(), True)
             else:
-                self._apply_vector_style(lyr, base_name)
-                lyr.setOpacity(opacity)
-            self._begin_terrain_project_update(f"cycle_terrain_layer.add.{key}")
-            try:
-                proj.addMapLayer(lyr, False)
-            finally:
-                self._end_terrain_project_update(f"cycle_terrain_layer.add.{key}")
-            self._insert_terrain_layer_ordered(key, lyr)
+                self._begin_terrain_project_update(f"cycle_terrain_layer.add.{key}")
+                try:
+                    proj.addMapLayer(lyr, False)
+                finally:
+                    self._end_terrain_project_update(f"cycle_terrain_layer.add.{key}")
+                self._insert_terrain_layer_ordered(key, lyr)
+                self._run_layers[path] = (lyr.id(), key)
+                self._set_run_layer_checked(lyr.id(), True)
             self._loaded_terrain_layers[key] = [lyr.id()]
             self._preview_debug_log(
                 "cycle_terrain_layer.after_add_layer",
@@ -7440,6 +7587,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         """
         folder = os.path.join(self._terrain_output_dir(), analysis_number)
         self._release_cs_map_layers(force=True)  # CS Map / CS Valley のファイルを閉じる
+        self._cs_suspended += 1
         try:
             shutil.rmtree(folder)
         except OSError:
@@ -7448,6 +7596,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                     f.write(key)
             except OSError:
                 pass
+        finally:
+            self._cs_suspended -= 1
         # 一覧から元の解析番号を外す（選択は書き出した Named Export のまま）
         idx = self.cmbAnalysisNumber.findData(analysis_number)
         if idx >= 0:
@@ -7714,7 +7864,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         archive_keys_in_project = self._archive_keys_in_project()
         with QSignalBlocker(self.cmbAnalysisNumber):
             self.cmbAnalysisNumber.clear()
-            self.cmbAnalysisNumber.addItem("Select run", None)
+            self.cmbAnalysisNumber.addItem("Select Run", None)
             numbers = self._scan_analysis_numbers()
             for num in reversed(numbers):
                 self.cmbAnalysisNumber.addItem(num, num)
@@ -7867,6 +8017,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         return paths
 
     _GROUP_PROP = "fop_managed"  # プラグイン管理グループ識別用プロパティ
+    _RUN_KEY_PROP = "fop_run_key"  # その Run のグループが示す解析番号（開き直したときに使う）
 
     # ── archive（Export to Project で名前を付けて移した解析）─────────────
     # 出力フォルダの archive/<名前>/ に解析番号のフォルダを移したもの。一覧での
@@ -8261,6 +8412,11 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             QgsProject.instance().addMapLayer(layer, False)
             # 背景地形はグループの一番下（Elevation Background が最下位）
             index = len(group.children())
+            for position, child in enumerate(group.children()):
+                if (isinstance(child, QgsLayerTreeGroup)
+                        and child.customProperty(self._SUBGROUP_PROP) == "cs"):
+                    index = position  # CS の小グループより上
+                    break
             relief = nodes.get("elev_relief")
             if (base_name == "hillshade" and relief is not None
                     and relief.parent() is group):
@@ -8574,6 +8730,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             return {
                 "kind": "group", "name": node.name(),
                 "visible": node.itemVisibilityChecked(), "expanded": node.isExpanded(),
+                "exclusive": node.isMutuallyExclusive(),
                 "props": {k: node.customProperty(k) for k in node.customProperties()},
                 "children": [c for c in (self._snapshot_tree_node(ch) for ch in node.children())
                              if c is not None],
@@ -8598,6 +8755,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 group.setCustomProperty(key, value)
             for child in snap["children"]:
                 self._rebuild_tree_node(child, group, len(group.children()), map_source, invalid)
+            if snap.get("exclusive"):
+                group.setIsMutuallyExclusive(True)
             group.setItemVisibilityChecked(snap["visible"])
             group.setExpanded(snap["expanded"])
             return group
@@ -8779,6 +8938,142 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._creating_named_export = False
         return True
 
+    def _run_groups_in_project(self):
+        """プロジェクトにある Run のグループ（プラグインが表示に使うもの）。"""
+        from qgis.PyQt import sip
+        groups = []
+        try:
+            root = QgsProject.instance().layerTreeRoot()
+            for child in root.children():
+                if (not sip.isdeleted(child) and hasattr(child, "customProperty")
+                        and child.customProperty(self._GROUP_PROP) == "1"):
+                    groups.append(child)
+        except Exception:  # nosec B110
+            pass
+        return groups
+
+    def _update_close_run_state(self):
+        button = getattr(self, "btnCloseRun", None)
+        if button is not None:
+            key = getattr(self, "_active_analysis_key", None)
+            button.setEnabled(bool(key) and self._archive_name(key) is None)
+
+    def _close_run(self):
+        """Close Run: 選んでいる解析のレイヤーを片付けて Select Run に戻す（ファイルは残す）。"""
+        if self._analysis_worker is not None:
+            return
+        self._release_run_display()
+        self._set_load_status("Run closed. Its files are kept.")
+
+    def _release_run_display(self):
+        """解析を選んでいない状態にして、Run のグループを片付ける。"""
+        with QSignalBlocker(self.cmbAnalysisNumber):
+            self.cmbAnalysisNumber.setCurrentIndex(0)
+        # 先に選択を外す（グループを外した後の描き直しで、CS をグループに戻さない）
+        self._active_analysis_key = None
+        self._unload_terrain_group(reset_controls=True)
+        self.btnExport.setToolTip("Select an analysis run to export")
+        self._update_analysis_condition_label(None)
+        self._update_close_run_state()
+        self._clear_analysis_status()
+
+    def _offer_previous_run(self):
+        """前に開いていた解析のグループがプロジェクトにあれば、開くか聞く（QLAE と同じ）。
+
+        開く: その解析を選び、表示はプラグインの設定で作り直す（閉じている間に
+        メインの地図で変えた不透明度などは戻る。状態を残すのは Named Export）。
+        新しく解析を始める: グループを片付ける（ファイルは残る）。
+        元の解析フォルダが見つからないときは何もしない。
+        """
+        if (getattr(self, "_offering_previous_run", False)
+                or self._analysis_worker is not None or self._dem_worker is not None):
+            return
+        held, self._held_run_groups = getattr(self, "_held_run_groups", []), []
+        current = self._terrain_layer_group
+        leftovers = [g for g in self._run_groups_in_project()
+                     if any(g is h for h in held) and g is not current]
+        if not leftovers:
+            return
+        proj = QgsProject.instance()
+        saved_run, _ok = proj.readEntry("ForestryOperationsLite", "display_run", "")
+        key = str(leftovers[0].customProperty(self._RUN_KEY_PROP, "") or saved_run or "")
+        try:
+            out_dir = self._terrain_output_dir()
+        except Exception:  # nosec B110
+            return
+        if not key or not os.path.isdir(os.path.join(out_dir, key)):
+            return
+        import json as _json
+        state = {}
+        if saved_run == key:
+            raw, _ok = proj.readEntry("ForestryOperationsLite", "display_state", "{}")
+            try:
+                state = {k: int(v) for k, v in dict(_json.loads(raw or "{}")).items()}
+            except (TypeError, ValueError):
+                state = {}
+        self._offering_previous_run = True
+        try:
+            open_it = self._ask_open_previous_run(key)
+        finally:
+            self._offering_previous_run = False
+        if open_it:
+            self._open_previous_run(key, state)
+        else:
+            self._release_run_display()
+
+    def _hold_previous_run_groups(self):
+        """今プロジェクトにある Run のグループ（いま選んでいる解析のもの以外）を、
+        _offer_previous_run で開くか聞くまで片付けないよう控える。"""
+        current = self._terrain_layer_group
+        try:
+            if current is not None:
+                current.name()
+        except RuntimeError:
+            current = None
+        self._held_run_groups = [g for g in self._run_groups_in_project() if g is not current]
+
+    def _ask_open_previous_run(self, key):
+        """「開く」なら True、「新しく解析を始める」（Esc を含む）なら False。"""
+        box = QtWidgets.QMessageBox(self)
+        use_plugin_font(box)
+        box.setIcon(QtWidgets.QMessageBox.Icon.Question)
+        box.setWindowTitle("Previous run")
+        box.setText(f"The layers of Run {key} are in the project. Open it?")
+        open_button = box.addButton("Open", QtWidgets.QMessageBox.ButtonRole.AcceptRole)
+        new_button = box.addButton(
+            "Start a new analysis", QtWidgets.QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(open_button)
+        box.setEscapeButton(new_button)
+        box.exec()
+        return box.clickedButton() is open_button
+
+    def _reapply_run_display(self):
+        """同じ QGIS で開き直したとき、残してあった Run の表示をプラグインの設定で作り直す
+        （閉じている間にメインの地図で変えた不透明度などは戻す）。"""
+        key = getattr(self, "_active_analysis_key", None)
+        group = self._terrain_layer_group
+        if not key or self._archive_name(key) is not None or group is None:
+            return
+        try:
+            group.name()
+        except RuntimeError:  # プロジェクトが変わってグループが無くなった
+            return
+        self._open_previous_run(key, self._capture_terrain_display_state())
+
+    def _open_previous_run(self, key, state):
+        """前の解析を選び直し、表示ボタンの状態をプラグインの設定で作り直す。"""
+        self._unload_terrain_group(reset_controls=True)  # 残っていたグループを外す
+        index = self.cmbAnalysisNumber.findData(key)
+        if index < 0:
+            return
+        with QSignalBlocker(self.cmbAnalysisNumber):
+            self.cmbAnalysisNumber.setCurrentIndex(index)
+        self._active_analysis_key = None  # 選び直しとして扱う
+        self._on_analysis_number_changed(index)
+        self._restore_terrain_display_state(state)
+        self._update_close_run_state()
+        self._refresh_preview_canvas()
+
     def _ensure_terrain_group(self, analysis_number: str):
         """グループが None またはC++オブジェクト削除済みであれば再作成する。"""
         try:
@@ -8795,8 +9090,238 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         group = root.insertGroup(0, f"Run {self._run_label(analysis_number)}")
         group.setExpanded(False)
         group.setCustomProperty(self._GROUP_PROP, "1")
+        group.setCustomProperty(self._RUN_KEY_PROP, analysis_number)
         self._terrain_layer_group = group
+        self._run_layers = {}
+        self._populate_run_group(analysis_number)
         return group
+
+    def _populate_run_group(self, analysis_number):
+        """解析の結果を全部 Run のグループに入れる（チェックは外しておく）。
+
+        FOL の表示ボタンはチェックを切り替えるだけ。FOL を閉じた後も、
+        メインの地図で結果を切り替えられる。Buffer（メモリ上で作るもの）と、
+        High Risk Areas の表示用に変換が要るものは、表示したときに入れる。
+        """
+        if self._archive_name(analysis_number) is not None:
+            return
+        try:
+            folder = os.path.join(self._terrain_output_dir(), analysis_number)
+        except Exception:  # nosec B110
+            return
+        proj = QgsProject.instance()
+        group = self._terrain_layer_group
+        keys = sorted(self._TERRAIN_PATTERNS,
+                      key=lambda k: self._KEY_RANK.get(k, 0), reverse=True)
+        self._begin_terrain_project_update("populate_run_group")
+        try:
+            for key in keys:
+                patterns = list(self._TERRAIN_PATTERNS[key])
+                if key == "integrated":
+                    patterns = [
+                        ("integrated_risk_index", "Overall Risk Index", "raster", ".tif"),
+                        ("integrated_high_risk_mask", "High Risk Areas", "raster", ".tif"),
+                    ]
+                for pat in patterns:
+                    base_name, label, kind, ext = pat[0], pat[1], pat[2], pat[3]
+                    path = os.path.join(folder, f"{base_name}{ext}")
+                    if not os.path.isfile(path) or path in self._run_layers:
+                        continue
+                    lyr = (QgsRasterLayer(path, label) if kind == "raster"
+                           else QgsVectorLayer(path, label, "ogr"))
+                    if not lyr.isValid():
+                        continue
+                    try:
+                        self._style_terrain_layer(key, base_name, kind, lyr)
+                    except Exception:  # nosec B110
+                        pass
+                    proj.addMapLayer(lyr, False)
+                    self._add_result_layer(group, key, lyr)
+                    self._run_layers[path] = (lyr.id(), key)
+        finally:
+            self._end_terrain_project_update("populate_run_group")
+
+    def _style_terrain_layer(self, key, base_name, kind, lyr):
+        """表示ボタンのレイヤーの色・不透明度を、今の FOL の設定にする。"""
+        opacity = self._opacity_spinbox(key).value() / 100.0
+        if kind == "raster":
+            if base_name == "hillshade":
+                self._apply_hillshade_style(lyr)
+            else:
+                filter_mode = (
+                    self._flow_filter_state(base_name)
+                    if key == "flow" else self._filter_state.get(key, "off")
+                )
+                self._apply_raster_color(lyr, base_name, filter_mode)
+            lyr.renderer().setOpacity(opacity)
+            lyr.setOpacity(opacity)
+        else:
+            self._apply_vector_style(lyr, base_name)
+            lyr.setOpacity(opacity)
+
+    def _run_layer(self, path):
+        """Run のグループに入れてある path のレイヤー（無ければ None）。"""
+        entry = getattr(self, "_run_layers", {}).get(path)
+        if entry is None or self._editing_named_export:
+            return None
+        lyr = QgsProject.instance().mapLayer(entry[0])
+        if lyr is None or not lyr.isValid():
+            self._run_layers.pop(path, None)  # レイヤーパネルで消された
+            return None
+        return lyr
+
+    def _remove_run_flow_buffers(self):
+        """Run の流量の Buffer をグループから外し、メモリ上のファイルを消す。
+
+        Buffer の表示状態（ボタン）はそのまま残す。Named Export の Buffer は
+        ファイルなので対象外。
+        """
+        if self._editing_named_export:
+            return
+        proj = QgsProject.instance()
+        ids = [lid for lid in getattr(self, "_flow_buffer_layer_ids", [])
+               if proj.mapLayer(lid) is not None]
+        self._flow_buffer_layer_ids = []
+        if ids:
+            self._begin_terrain_project_update("remove_run_flow_buffers")
+            try:
+                proj.removeMapLayers(ids)
+            finally:
+                self._end_terrain_project_update("remove_run_flow_buffers")
+        from osgeo import gdal as _gdal
+        for mem_path in getattr(self, "_flow_buffer_mem_paths", []):
+            _gdal.Unlink(mem_path)
+        self._flow_buffer_mem_paths = []
+
+    # 解析のグループの中の小グループ（Run と Named Export で同じ形）
+    _SUBGROUP_PROP = "fop_subgroup"
+    _SUBGROUPS = {
+        # key: (名前, 排他（どれか1つだけ表示）)
+        "flow": ("Flow Estimation", True),
+        "integrated": ("Overall Risk", True),
+        "cs": ("CS", False),
+    }
+    _LAYER_HOLDER = "layer"  # 流量の1種類ずつのグループ（中に Buffer も入る）
+
+    def _subgroup(self, parent, key, index=None):
+        """parent の中の小グループ key。無ければ作る（index の位置、None なら一番下）。"""
+        for child in parent.children():
+            if (isinstance(child, QgsLayerTreeGroup)
+                    and child.customProperty(self._SUBGROUP_PROP) == key):
+                return child
+        name, exclusive = self._SUBGROUPS[key]
+        group = parent.addGroup(name) if index is None else parent.insertGroup(index, name)
+        group.setCustomProperty(self._SUBGROUP_PROP, key)
+        group.setExpanded(False)
+        group.setItemVisibilityChecked(False)
+        if exclusive:
+            group.setIsMutuallyExclusive(True)
+        return group
+
+    def _layer_holder(self, parent, name):
+        """流量の1種類のグループ（中のレイヤーと Buffer はチェックしたまま、
+        このグループのチェックで出し入れする）。"""
+        holder = parent.addGroup(name)
+        holder.setCustomProperty(self._SUBGROUP_PROP, self._LAYER_HOLDER)
+        holder.setExpanded(False)
+        holder.setItemVisibilityChecked(False)
+        return holder
+
+    def _add_result_layer(self, top, key, lyr, index=None):
+        """解析の結果のレイヤーを top（解析のグループ）の決まった場所に入れる（チェック無し）。"""
+        if key in ("flow", "integrated"):
+            sub = self._subgroup(top, key, index)
+            if key == "flow" and isinstance(lyr, QgsRasterLayer):
+                holder = self._layer_holder(sub, lyr.name())
+                node = holder.addLayer(lyr)
+                if node is not None:
+                    node.setItemVisibilityChecked(True)
+            else:
+                node = sub.addLayer(lyr)
+                if node is not None:
+                    node.setItemVisibilityChecked(False)
+        else:
+            node = top.addLayer(lyr) if index is None else top.insertLayer(index, lyr)
+            if node is not None:
+                node.setItemVisibilityChecked(False)
+        if node is not None:
+            node.setExpanded(False)
+        return node
+
+    def _set_tree_layer_visible(self, node, visible, top):
+        """解析のグループの中のレイヤーを出す・消す（チェックだけ）。
+
+        出すとき: レイヤーから top（解析のグループ）まで、親のチェックを全部付ける
+        （レイヤーパネルで外されていても FOL の表示に戻す）。
+        消すとき: 親の小グループは、中に出ているものが無ければ外す（top は触らない）。
+        流量の1種類ずつのグループでは、そのグループのチェックで出し入れする。
+        """
+        if node is None:
+            return
+        parent = node.parent()
+        holder = (parent if isinstance(parent, QgsLayerTreeGroup) and parent is not top
+                  and parent.customProperty(self._SUBGROUP_PROP) == self._LAYER_HOLDER
+                  else None)
+        if holder is not None:
+            layers = [ch for ch in holder.children() if not isinstance(ch, QgsLayerTreeGroup)]
+            if layers and layers[0] is not node:
+                node.setItemVisibilityChecked(bool(visible))  # Buffer: 自分だけ
+                return
+            node.setItemVisibilityChecked(True)
+            target = holder
+        else:
+            target = node
+        target.setItemVisibilityChecked(bool(visible))
+        current = target.parent()
+        while isinstance(current, QgsLayerTreeGroup):
+            if visible:
+                current.setItemVisibilityChecked(True)
+            elif current is not top:
+                current.setItemVisibilityChecked(
+                    any(ch.itemVisibilityChecked() for ch in current.children()))
+            if current is top:
+                break
+            current = current.parent()
+
+    def _expand_run_group_in_panel(self):
+        """レイヤーパネルで Run のグループと、中の小グループ（Flow Estimation・
+        Overall Risk・CS）を開く。FOL が後ろに回った・最小化・閉じたときに呼ぶ。
+        流量の1種類ずつのグループは開かない（中は同じ名前のレイヤーと Buffer だけ）。"""
+        group = self._terrain_layer_group
+        if group is None or self._editing_named_export:
+            return
+        try:
+            if group.customProperty(self._GROUP_PROP) != "1":
+                return
+            group.setExpanded(True)
+            for child in group.children():
+                if (isinstance(child, QgsLayerTreeGroup)
+                        and child.customProperty(self._SUBGROUP_PROP) in self._SUBGROUPS):
+                    child.setExpanded(True)
+        except RuntimeError:  # プロジェクトが変わってグループが無くなった
+            pass
+
+    def _run_layer_node(self, layer_id):
+        try:
+            return QgsProject.instance().layerTreeRoot().findLayer(layer_id)
+        except RuntimeError:
+            return None
+
+    def _set_run_layer_checked(self, layer_id, checked):
+        node = self._run_layer_node(layer_id)
+        if node is not None:
+            self._set_tree_layer_visible(node, checked, self._terrain_layer_group)
+
+    def _hide_run_layer(self, layer_id):
+        """Run のグループのレイヤーなら、チェックを外して True（外さない）。"""
+        if self._editing_named_export:
+            return False
+        if not any(lid == layer_id for lid, _k in getattr(self, "_run_layers", {}).values()):
+            return False
+        if QgsProject.instance().mapLayer(layer_id) is None:
+            return False
+        self._set_run_layer_checked(layer_id, False)
+        return True
 
     def _capture_terrain_display_state(self):
         """現在表示中の地形レイヤ状態を、解析切替後に復元できる形で保持する。"""
@@ -8833,6 +9358,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         continue
                     if (hasattr(child, "customProperty") and
                             child.customProperty(self._GROUP_PROP) == "1"):
+                        if any(child is g for g in getattr(self, "_held_run_groups", ())):
+                            continue  # 開くか聞くまで残す
                         try:
                             layer_ids += [
                                 n.layerId() for n in child.findLayers()
@@ -8843,21 +9370,23 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         except Exception:  # nosec B110
             pass
         self._terrain_layer_group = None
+        self._run_layers = {}
         self._editing_named_export = False
         self._named_export_key = None
         self._named_export_layers = {}
         # 解析の CS Map / CS Valley も閉じる（フォルダを消す・移す前に呼ばれる）
         self._release_cs_map_layers(force=True)
         proj = QgsProject.instance()
-        for lid in layer_ids:
-            try:
-                if proj.mapLayer(lid):
-                    proj.removeMapLayer(lid)
-            except Exception:  # nosec B110
-                pass
+        # まとめて1回で外す（1つずつだと、そのたびに Layer Settings の一覧と
+        # プレビューを直すので、レイヤーの多いプロジェクトで重い）
+        try:
+            proj.removeMapLayers([lid for lid in layer_ids if proj.mapLayer(lid)])
+        except Exception:  # nosec B110
+            pass
         self._loaded_terrain_layers = {}
         self._loaded_terrain_basenames = {}
         self._flow_buffer_layer_ids = []
+        self._cs_group_layer_ids = {}  # グループと一緒に外れた
         try:
             from osgeo import gdal as _gdal
             for _mp in self._flow_buffer_mem_paths:
@@ -8898,6 +9427,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             _ctx["project_changed"] = True
             _ctx["worker"].cancel()
         self._terrain_layer_group = None
+        self._run_layers = {}
         self._editing_named_export = False
         self._named_export_key = None
         self._named_export_layers = {}
@@ -8938,6 +9468,15 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         # 読み込みの確認で「いいえ」なら、選択は前の解析に戻っている
         self._analysis_combo_change = (
             previous, self.cmbAnalysisNumber.currentData() == key)
+        if self.cmbAnalysisNumber.currentData() != previous:
+            self._clear_analysis_status()
+
+    def _clear_analysis_status(self):
+        """前の解析の完了・失敗の文を消す（別の解析に切り替えた後まで残さない）。"""
+        if self._analysis_worker is not None:
+            return  # 解析中の進み具合は消さない
+        self.lblAnalysisStatus.clear()
+        self.lblAnalysisStatus.setVisible(False)
 
     def _on_analysis_combo_activated(self, index):
         """利用者がコンボで選んだとき（選び直しを含む）: その解析の範囲を見せる。
@@ -9091,6 +9630,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             self._reset_load_buttons()
             self._active_analysis_key = None
         self._update_analysis_condition_label(analysis_number)
+        self._update_close_run_state()
         # ロック中は新しい解析範囲へ更新し、現在の表示が範囲外なら移動
         if self._map_locked:
             new_ext = self._get_analysis_extent()
@@ -9124,33 +9664,33 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         parts = []
         analyses = p.get("analyses", [])
         if "stability" in analyses:
-            parts.append(
-                f"Stability: φ{p.get('phi_deg','-')}° · "
+            parts.append((
+                "Stability",
+                f"φ{p.get('phi_deg','-')}° · "
                 f"C={p.get('c_kpa','-')}kPa · "
                 f"z={p.get('z_m','-')}m · "
                 f"m={p.get('m_sat','-')} · "
-                f"FS≤{p.get('fs_thresh','-')}"
-            )
+                f"FS≤{p.get('fs_thresh','-')}"))
         if "valley" in analyses:
             _flow_method_label = {
                 "mfd": "MFD",
                 "dinf": "D∞",
                 "d8": "D8",
             }.get(str(p.get("flow_method", "d8")).lower(), "D8")
-            parts.append(
-                f"Valley: {_flow_method_label} · "
+            parts.append((
+                "Valley",
+                f"{_flow_method_label} · "
                 f"TWI≥{p.get('twi_thresh','-')} · "
-                f"min area {p.get('min_area','-')} m²"
-            )
+                f"min area {p.get('min_area','-')} m²"))
         if "flow" in analyses:
-            parts.append(
-                f"Flow: {p.get('duration_h','-')}h · "
+            parts.append((
+                "Flow",
+                f"{p.get('duration_h','-')}h · "
                 f"{p.get('rainfall_mmh','-')}mm/h · "
-                f"total {p.get('total_mm','-')}mm"
-            )
+                f"total {p.get('total_mm','-')}mm"))
             applied = p.get("flow_coefficients")
             if not isinstance(applied, dict) or applied.get("mode") not in ("manual", "dsm", "mixed"):
-                parts.append("DSM usage: not recorded (legacy run)")
+                parts.append(("DSM usage", "not recorded (legacy run)"))
             else:
                 dsm_info = applied.get("dsm", {})
                 if applied["mode"] == "manual":
@@ -9159,20 +9699,33 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         "no_valid_cells": "DSM has no valid coverage",
                         "unavailable": "DSM unavailable",
                     }.get(dsm_info.get("status"), "no valid DSM")
-                    parts.append(f"Manual coefficients ({reason})")
+                    dsm_row = ("DSM usage", f"manual coefficients ({reason})")
                 else:
                     coverage = applied["dsm_coverage"] * 100
-                    parts.append(f"DSM auto: {coverage:.1f}% / Manual fallback: {100 - coverage:.1f}%")
+                    dsm_row = ("DSM auto",
+                               f"{coverage:.1f}% / Manual fallback: {100 - coverage:.1f}%")
                 if applied["fallback_cells"]:
                     fallback = applied["fallback"]
                     prefix = "Manual" if applied["mode"] == "manual" else "Fallback"
-                    parts.append(f"{prefix}: C={fallback['runoff_coef']:g} · "
-                                 f"velocity coef.={fallback['velocity_coef']:g}")
+                    parts.append((prefix, f"C={fallback['runoff_coef']:g} · "
+                                          f"velocity coef.={fallback['velocity_coef']:g}"))
+                parts.append(dsm_row)  # DSM の行は一番下
                 lbl.setToolTip(
                     f"DSM: {dsm_info.get('path') or 'Not used'}\n"
                     f"Model: {applied.get('model_version', '-')}\n"
                     f"DSM cells: {applied['dsm_valid_cells']} / {applied['dem_valid_cells']}")
-        lbl.setText("\n".join(parts) if parts else "No conditions")
+        if not parts:
+            lbl.setText("No conditions")
+            return
+        # 項目名・コロン・内容の列に分けて、コロンと内容の書き出しをそろえる
+        # （内容は長ければ列の中で折り返す）
+        import html as _html
+        rows = "".join(
+            f"<tr><td style='white-space:nowrap;'>{_html.escape(name)}</td>"
+            f"<td style='padding:0 4px;'>:</td>"
+            f"<td>{_html.escape(detail)}</td></tr>"
+            for name, detail in parts)
+        lbl.setText(f"<table cellspacing='0' cellpadding='0'>{rows}</table>")
 
     def _load_dem_info(self):
         path = self._dem_path
@@ -9944,7 +10497,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 except Exception:  # nosec B110  色は QGIS の既定で読める
                     pass
             QgsProject.instance().addMapLayer(lyr, False)
-            node = group.addLayer(lyr)
+            node = self._subgroup(group, "cs").addLayer(lyr)
             if node is not None:
                 node.setExpanded(False)
                 node.setItemVisibilityChecked(False)
@@ -10055,18 +10608,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         flow_buffer_state = "off"
                 else:
                     flow_buffer_state = "off"
-                parent_group = group
-                if key == "flow" and kind == "raster" and flow_buffer_state != "off":
-                    parent_group = group.addGroup(label)
-                    parent_group.setExpanded(False)
-                    parent_group.setItemVisibilityChecked(is_visible)
-
-                node = parent_group.addLayer(lyr)
-                if node:
-                    node.setExpanded(False)
-                    node.setItemVisibilityChecked(
-                        True if parent_group is not group else is_visible
-                    )
+                node = self._add_result_layer(group, key, lyr)
+                parent_group = node.parent() if node is not None else group
+                if node is not None and is_visible:
+                    self._set_tree_layer_visible(node, True, group)
                 added += 1
 
                 if key == "flow" and kind == "raster" and flow_buffer_state != "off":
@@ -10612,6 +11157,8 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
             "fs_thresh":     self.spinFsThresh.value(),
             "twi_thresh":    self.spinTwiThresh.value(),
             "min_area":      self.spinMinArea.value(),
+            # 沢地形の集水に使う DEM（窪地を埋める）。前の版の結果を使い回さないための印
+            "valley_dem":    "filled",
             "duration_h":    self.spinDuration.value(),
             "rainfall_mmh":  self.spinRainfall.value(),
             "total_mm":      self.spinTotalRainfall.value(),
@@ -10678,10 +11225,18 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         except OSError:
             pass
 
+        _clear_busy = None
         if self.chkOverwrite.isChecked():
             import re as _re
             import gc as _gc
             from qgis.PyQt.QtCore import QCoreApplication as _QCA
+            # 前の解析を片付ける間（進捗が動くまで）、文言の後ろでブロックを進める。
+            # ここは画面の処理を止めて続けて動くので、区切りごとに1コマ進める。
+            self.lblAnalysisStatus.setVisible(True)
+            self.lblAnalysisStatus.setText("Clearing the previous run…")
+            _clear_busy = BusyText([self.lblAnalysisStatus], self)
+            _clear_busy.show("Clearing the previous run…")
+            _clear_busy.advance()
             # 使い回す結果は、前回のフォルダを消す前に一時フォルダへ写しておく
             if _reuse and not _snap.get("prepared"):
                 _tmp = os.path.join(out_dir, f".tmp_{seq}")
@@ -10704,10 +11259,14 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                     _p["reuse"] = _reuse
             self._snap_pending = _snap
             # Windows では表示中の GeoPackage がロックされるため、上書き削除に
-            # 入る前に全表示ボタンを OFF にし管理レイヤを外す。
+            # 入る前に全表示ボタンを OFF にし管理レイヤを外す。消し終わるまで
+            # CS Map / CS Valley を開き直さない（描き直しで開くとファイルがつかまれる）。
+            self._cs_suspended += 1
             self._unload_terrain_group(reset_controls=True)
+            _clear_busy.advance()
             _gc.collect()
             _QCA.processEvents()
+            _clear_busy.advance()
             _lock_err = None
             for name in os.listdir(out_dir):
                 if not (_re.fullmatch(r'\d{4}(\+\d+)?', name) and name[:3] == seq):
@@ -10716,8 +11275,10 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 if not os.path.isdir(folder):
                     continue
                 _release_folder_layers(folder)
+                _clear_busy.advance()
                 _gc.collect()
                 _QCA.processEvents()
+                _clear_busy.advance()
                 # まず「リネームで退避」を試す。Windows は開いているファイルを
                 # 含むフォルダの削除は失敗するが、フォルダ名のリネームは通ることが
                 # 多い（SQLite/OGR は .gpkg を開くがフォルダは掴まない）。
@@ -10738,6 +11299,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         _gc.collect()
                         _QCA.processEvents()
                         _time.sleep(0.2)
+                        _clear_busy.advance()
                 if _rename_err is None:
                     _shutil.rmtree(_trash, ignore_errors=True)  # 消えなければ残す
                     _cleared = True
@@ -10753,6 +11315,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         _QCA.processEvents()
                         if _attempt < 29:
                             _time.sleep(0.5)
+                            _clear_busy.advance()
                         else:
                             _lock_err = (name, str(_e))
                 if _lock_err or not _cleared:
@@ -10760,6 +11323,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         _lock_err = (name, "cleanup failed")
                     break
 
+            self._cs_suspended -= 1
+            _clear_busy.stop()  # 次の文言（失敗・Starting…）はブロックなしで出す
+            _clear_busy.deleteLater()
             if _lock_err is not None:
                 _lname, _lmsg = _lock_err
                 _base_msg = f"Overwrite failed: {_lname} is still locked. {_lmsg}"
@@ -10801,7 +11367,9 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         if _do["cs_map"] or _do["cs_valley"]:
             _stages.append(("cs", "CS Map / CS Valley", _W["cs"]))
         if _do["valley"] or _do["flow"]:
-            _stages.append(("routing", "Flow direction / accumulation", _W["routing"]))
+            _stages.append(("routing", "Flow direction / accumulation",
+                            (_W["routing_fill"] if _multi_flow else _W["routing_valley"])
+                            if _do["valley"] else _W["routing"]))
         if _do["stability"]:
             _stages.append(("stability", "Slope stability", _W["stability"]))
         if _do["valley"]:
@@ -11037,7 +11605,7 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                 "phi_deg", "c_kpa", "z_m", "m_sat", "fs_thresh")})
         if _p["valley"]:
             _params["flow_method"] = _p["flow_method"]
-            _params.update({k: _p[k] for k in ("twi_thresh", "min_area")})
+            _params.update({k: _p[k] for k in ("twi_thresh", "min_area", "valley_dem")})
         with open(os.path.join(tmp_folder, "params.json"), "w", encoding="utf-8") as _f:
             _json.dump(_params, _f, ensure_ascii=False, indent=2, allow_nan=False)
 
@@ -11090,11 +11658,12 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._set_coverage_suppressed(True)
 
         # 実行後、地形レイヤ表示を新解析の現実へ同期する。
-        # 上書き: 全クリア（レイヤー除去＋ボタン・内部状態リセット）＝「消した」を明示。
+        # 上書き: 表示は全部切る（ボタン・内部状態リセット）＝「消した」を明示。
         # 新規: 直前の表示状態を新解析へ引き継ぐ（セレクタ切替と同じ挙動）。
+        # どちらも結果は全部グループに入れる（チェックは外したまま）。
         self._unload_terrain_group(reset_controls=True)
+        self._create_terrain_group(analysis_number)
         if not ctx["is_overwrite"]:
-            self._create_terrain_group(analysis_number)
             self._restore_terrain_display_state(ctx["pre_run_display_state"])
         # 作った CS Map / CS Valley を選択肢に出し、Set As Layer なら Tile Layer にする
         self._refresh_layer_combos()
@@ -11274,12 +11843,14 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._load_settings()                          # QSettings フォールバック
         self._restore_last_analysis_settings()
         self._restore_layer_combos_from_project()      # プロジェクト設定を優先
+        self._hold_previous_run_groups()  # 開くか聞くまで片付けない
         self._refresh_analysis_combo(select_latest=False)
         self._update_out_dir_label()
         self.apply_layer_display()
         # 開いたプロジェクトの場所へ一度だけ合わせる（ロックで解析範囲に
         # 固定しているときは動かさない）
         self._sync_main_to_preview(force=self._lock_analysis_extent is None)
+        QTimer.singleShot(0, self._offer_previous_run)  # 前の解析のレイヤーが残っていれば聞く
 
     def _save_settings(self):
         """レイヤー設定・解析パラメータを QSettings に保存する。"""
@@ -11368,6 +11939,13 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
                         self.cmbTileLayer.currentText() or "")
         proj.writeEntry("ForestryOperationsLite", "gpkg_layer_name",
                         self.cmbGpkgLayer.currentText() or "")
+        # 開き直して前の解析を「開く」ときに、表示ボタンの状態を戻すため
+        import json as _json
+        key = getattr(self, "_active_analysis_key", None)
+        run = key if key and self._archive_name(key) is None else ""
+        proj.writeEntry("ForestryOperationsLite", "display_run", run)
+        proj.writeEntry("ForestryOperationsLite", "display_state",
+                        _json.dumps(self._capture_terrain_display_state() if run else {}))
 
     def _find_layer_id_by_name(self, name, kind):
         if not name:
@@ -11572,8 +12150,18 @@ class ForestryOperationsLiteDockWidget(QtWidgets.QWidget, FORM_CLASS):
         self._shutdown_side_jobs()
         self._save_settings()
         self._save_layer_settings_to_project()  # レイヤー設定をプロジェクトにも保存
-        self._unload_terrain_group()
+        # 解析のグループは残す（閉じた後もメインの地図で見られる）。片付けるのは
+        # Close Run・新しく解析を始める・ほかの解析を選んだとき。
+        # 流量の Buffer（メモリ上で作るもの）は FOL を開いている間だけなので外す
+        # （開き直すとボタンの状態から作り直す）
+        self._remove_run_flow_buffers()
+        self._expand_run_group_in_panel()
         self._release_cs_map_layers(force=True)
+        for signal in (QgsProject.instance().layersAdded, QgsProject.instance().layersRemoved):
+            try:
+                signal.disconnect(self._refresh_layer_combos)
+            except Exception:  # nosec B110
+                pass
         try:
             QgsProject.instance().readProject.disconnect(self._on_project_read)
         except Exception:  # nosec B110

@@ -29,7 +29,7 @@ REUSE_GROUPS = {
     "stability": (("phi_deg", "c_kpa", "z_m", "m_sat", "fs_thresh"), (
         ("Slope Stability FS", "stability_fs.tif", "raster"),
         ("Unstable zones", "unstable_zones.gpkg", "vector"))),
-    "valley": (("flow_method", "twi_thresh", "min_area"), (
+    "valley": (("flow_method", "twi_thresh", "min_area", "valley_dem"), (
         ("TWI", "twi.tif", "raster"),
         ("Valley Terrain", "valley_zones.gpkg", "vector"))),
     "flow": (("duration_h", "rainfall_mmh", "total_mm", "runoff", "velocity_coef"), (
@@ -181,10 +181,19 @@ class TerrainAnalysisWorker(QThread):
             self.flow_conditions = p.get("reused_flow_conditions")
         if do_valley or do_flow:
             self._stage("routing")
+            # Flow は元の DEM の D8（scipy が無いときの予備）。集水は沢地形だけが使う。
             fdir = ta.d8_flow_direction(dem.data)
-            self._prog()(0.05)
-            accum = ta.flow_accumulation(dem.data, fdir,
-                                         progress_cb=self._prog(0.05, 1.0))
+            self._prog()(0.02)
+            if do_valley:
+                # 沢地形は窪地・平らな並びを埋めた DEM で流す（途中で流れが止まらない）。
+                # TWI の傾斜は元の DEM のまま。
+                # 実測で窪地埋めは D8 集水の約1.6倍（MFD/D∞ の集水は valley 段階）
+                z_valley = ta.fill_depressions(
+                    dem.data, progress_cb=self._prog(0.02, 1.0 if multi_flow else 0.6))
+                if not multi_flow:
+                    accum = ta.flow_accumulation(
+                        z_valley, ta.d8_flow_direction(z_valley),
+                        progress_cb=self._prog(0.6, 1.0))
 
         # ── 斜面安定解析 ──
         if do_stability:
@@ -215,14 +224,14 @@ class TerrainAnalysisWorker(QThread):
             poly0 = 0.95 if multi_flow else 0.02
             # Flow Direction Method（Valley/TWI 専用）の選択で集水を計算
             if p["flow_method"] == "mfd":
-                prop = ta.mfd_proportions(dem.data, dem.cell_size)
+                prop = ta.mfd_proportions(z_valley, dem.cell_size)
             elif p["flow_method"] == "dinf":
-                prop = ta.dinf_proportions(dem.data, dem.cell_size)
+                prop = ta.dinf_proportions(z_valley, dem.cell_size)
             if multi_flow:
                 self._prog()(0.02)
                 accum_v = ta.multi_flow_accumulation(
-                    dem.data, prop, progress_cb=self._prog(0.02, 0.95))
-            else:  # D8（既定・Flow Estimation と共通の集水）
+                    z_valley, prop, progress_cb=self._prog(0.02, 0.95))
+            else:  # D8（既定）
                 accum_v = accum
             twi = ta.compute_twi(accum_v, slope, dem.cell_size)
             path = rw.save_raster(twi, dem.gt, dem.crs_wkt, tmp_folder,

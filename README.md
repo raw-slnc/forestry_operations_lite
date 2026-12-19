@@ -11,11 +11,11 @@ A QGIS plugin for terrain analysis supporting forestry site assessment.
 - Load DEM from local files or online sources (GSI elevation tiles for Japan; AWS Terrarium for global coverage; high-resolution open data for the Netherlands, France and New Zealand)
 - Optional DSM — aligned to the analysis DEM grid; canopy height sets flow coefficients where DSM is valid, and editable fallback coefficients cover missing DSM cells. Each run records DSM coverage and applied settings in `params.json` and Analysis Conditions.
 - Compute **slope stability** (infinite-slope factor of safety), **TWI** (Topographic Wetness Index), **valley terrain**, and **flow estimation**
-- Create **CS Map** and **CS Valley** terrain visualizations with the analysis, used as preview base maps from Layer Settings without adding layers to the project
+- Create **CS Map** and **CS Valley** terrain visualizations with the analysis, used as preview base maps from Layer Settings
 - Independent preview canvas: two buttons to the right of **Export to Project** match the preview to the QGIS main map, or the main map to the preview, when you choose
 - Layer settings (background / tile / GPKG) displayed in the preview independent of analysis data
 - Map lock: fix the preview to the analysis extent while continuing to navigate the main window freely
-- Active analysis results are grouped by run number; exported results are named and managed separately under **Named Exports**
+- Choosing an analysis run puts all of its results in its group in the Layers panel, unchecked, and the group stays when the plugin is closed; exported results are named and managed separately under **Named Exports**
 - Preview status bar shows centre coordinates, scale, area (ha), and CRS
 - Analysis, DEM/DSM fetching and WebODM Importer export run in the background, so QGIS stays responsive; analysis shows the current step and the estimated time remaining
 - Running tasks can be stopped with **Stop** / **Cancel**; switching projects or closing the plugin window cancels a running task and removes its partial files
@@ -26,7 +26,7 @@ A QGIS plugin for terrain analysis supporting forestry site assessment.
 
 ## CS Map Products
 
-Check **CS Map** and/or **CS Valley** under **Terrain Data > CS Map Products** to create them on **Run Analysis**, from the same DEM as the analysis. They are kept in the analysis run folder (`cs_map.tif`, `cs_valley.tif`) and deleted, moved and exported together with the run. CS Valley is the CS Map with only its valleys kept and the rest faint, to lay over other base layers. They are not added to the QGIS layers or the main map: they are listed in **Layer Settings > Tile Layer / Background Layer** for the selected analysis and drawn only in the preview; choosing another analysis shows that analysis's own. **Set As Layer** sets the new one as the **Tile Layer** after the analysis (**Prefer CS Valley** chooses CS Valley when both are made). **Export to Project** adds them to the named group, unchecked at the bottom so they do not hide the main map. Not available for 5 m or coarser DEMs. Files in the `cs_map` folder written by earlier versions are left as they are.
+Check **CS Map** and/or **CS Valley** under **Terrain Data > CS Map Products** to create them on **Run Analysis**, from the same DEM as the analysis. They are kept in the analysis run folder (`cs_map.tif`, `cs_valley.tif`) and deleted, moved and exported together with the run. CS Valley is the CS Map with only its valleys kept and the rest faint, to lay over other base layers. They are listed in **Layer Settings > Tile Layer / Background Layer** for the selected analysis and drawn in the preview; choosing another analysis shows that analysis's own. The selected run's CS Map and CS Valley also appear in the **CS** group inside its `Run <number>` group in the Layers panel; the one drawn in the preview is checked. **Set As Layer** sets the new one as the **Tile Layer** after the analysis, without turning its display on (**Prefer CS Valley** chooses CS Valley when both are made). **Export to Project** adds them to the **CS** group at the bottom of the named group, unchecked, so they do not hide the main map. Not available for 5 m or coarser DEMs. Files in the `cs_map` folder written by earlier versions are left as they are.
 
 > **Note:** The color balance is tuned for Forestry Operations Lite so analysis layers such as flow, wetness, and terrain features remain easy to interpret.
 
@@ -50,9 +50,26 @@ The internal storage path is `archive/<name>/`; **Named Exports** is the user-fa
 
 ---
 
+## Analysis Run Group (Layers panel)
+
+Choosing an analysis run in **Analysis Layer Display** puts all of its results into a `Run <number>` group in the Layers panel, unchecked. The plugin's display buttons only check and uncheck them; changes made in the Layers panel (checks, opacity, order) are not taken into the plugin.
+
+- Inside the group, **Flow Estimation** holds Peak load, Mean load and Time load, and **Overall Risk** holds Overall Risk Index and High Risk Areas: only one of each is shown at a time, as with the plugin's buttons. **CS** holds the run's CS Map and CS Valley, and both can be shown. When the plugin shows a layer, it also checks the groups above it.
+- Flow Buffers are made only while the plugin is open, and are removed from the group when it is closed. To keep them, use **Export to Project**.
+- The group stays when the plugin is closed, so the results can be switched in the main map. When the plugin window goes behind another window, is minimized or is closed, the group and its Flow Estimation, Overall Risk and CS groups are expanded in the Layers panel.
+- **Close Run** (left of **Export to Project**) removes the group from the project and returns the selector to **Select Run**. The run's files are kept; choose it again to show it.
+- When the plugin starts, or a project is opened, with such a group in the project, it asks whether to open that run. **Open** shows the run as the plugin had it; **Start a new analysis** removes the group (the files are kept).
+- When an overwrite analysis starts, moving blocks after **Clearing the previous run…** show that the previous results are being removed.
+
+Named Exports use the same layout.
+
+---
+
 ## Flow Direction Method (Valley / TWI)
 
 The Valley Terrain analysis lets you choose how water flow is routed across the DEM when computing TWI and delineating valley zones. The choice is applied **to the Valley/TWI computation only** — flow estimation always uses D8. The three options trade off between a crisp channel line and a faithful wetness surface.
+
+Before the water is routed, closed hollows and flat stretches in the DEM are filled, so a valley does not break off at a small hollow and go missing below it. TWI uses the slope of the original DEM.
 
 > ℹ️ **The images below are illustrative comparisons of how each method behaves — not analysis deliverables.** They were rendered on a sample DEM (resampled to 2 m) purely to show the difference; your actual output rasters/vectors are produced by running the analysis.
 
@@ -175,7 +192,7 @@ Ticking it shows the area of that run in Design Preview and turns off **Lock Map
 
 Results whose settings have not changed are taken from that run instead of being calculated again: Slope Stability, Valley Terrain, Flow Estimation (also only with the same DSM file), CS Map and CS Valley. Results are reused only from a run made with the same plugin version and the same analysis grid. Hillshade, Elevation Background and Overall Risk are always calculated again. The message after the analysis lists what was reused. Without Snap to Last Run, an overwrite calculates everything again.
 
-The area and DEM are recorded from version 2.0.4, so runs made earlier need one new analysis before the option appears. It is also not offered after the DEM file has been made again (for example, after fetching VS tiles again) or after the data has been moved to another folder or PC.
+The area and DEM are recorded from version 2.1.0, so runs made earlier need one new analysis before the option appears. It is also not offered after the DEM file has been made again (for example, after fetching VS tiles again) or after the data has been moved to another folder or PC.
 
 ### CRS recommendations
 
@@ -218,7 +235,7 @@ The area and DEM are recorded from version 2.0.4, so runs made earlier need one 
 1. Click the **FOL** icon in the Raster toolbar to open the plugin window
 2. Select a DEM source under **Terrain Data**
 3. Set background / tile / GPKG layers under **Layer Settings**
-4. Run terrain analysis — results are added to the QGIS layer panel grouped by run number
+4. Run terrain analysis — the results are added to the Layers panel in a group for the run, unchecked; the plugin's display buttons check them
 5. To keep a result under a recognizable name, select its run and click **Export to Project**; it moves to **Named Exports**
 6. Toggle and edit active or named analysis layers using the controls in the preview panel
 
@@ -321,11 +338,11 @@ Hideharu Masai (Copyright © 2026)
 - ローカルファイルまたはオンラインのソース（国土地理院標高タイル・AWS Terrarium全球対応・オランダ／フランス／ニュージーランドの高精度オープンデータ）からDEMを読み込み
 - DSMオプション — 解析用DEMのグリッドに合わせ、有効なDSMでは樹冠高から流出・流速係数を自動算出。欠損部は指定した補完係数を使用し、DSM適用率と使用条件を `params.json` と Analysis Conditions に記録・表示します。
 - **斜面安定性**（無限斜面安全率）・**TWI**（地形湿潤指数）・**沢地形**・**流量推測**を計算
-- 解析と一緒に **CS Map**・**CS Valley** 地形表現を作り、プロジェクトにレイヤーを増やさずに Layer Settings からプレビューのベースマップとして使える
+- 解析と一緒に **CS Map**・**CS Valley** 地形表現を作り、Layer Settings からプレビューのベースマップとして使える
 - 独立して動かせるプレビューキャンバス：**Export to Project** の右の2つのボタンで、プレビューをQGISメインマップへ、またはメインマップをプレビューへ、必要なときに合わせる
 - 解析データの有無に関わらず、レイヤー設定（背景・タイル・GPKG）をプレビューに表示
 - 地図ロック：解析範囲にプレビューを固定しながら、メインウィンドウは自由に操作可能
-- 実行中の解析結果は解析番号で管理し、書き出した結果は名前を付けて **Named Exports** で別管理
+- 解析番号を選ぶと、その解析の結果をすべてレイヤーパネルのグループにチェックを外して入れ、プラグインを閉じてもグループは残る。書き出した結果は名前を付けて **Named Exports** で別管理
 - プレビューステータスバーに中心座標・縮尺・面積（ha）・CRSを表示
 - 解析・DEM/DSMの取得・WebODM Importer向け書き出しはバックグラウンドで行い、QGISの操作を止めない。解析中は現在の段階と残り時間の目安を表示
 - 実行中の処理は **Stop** / **Cancel** で中止でき、プロジェクトの切り替えやプラグインウィンドウを閉じた場合も中止して途中のファイルを削除
@@ -334,7 +351,7 @@ Hideharu Masai (Copyright © 2026)
 
 ## CS Map Products
 
-**Terrain Data > CS Map Products** で **CS Map**・**CS Valley** にチェックすると、**Run Analysis** のときに解析と同じDEMから作ります。解析番号のフォルダ（`cs_map.tif`、`cs_valley.tif`）に入り、解析と一緒に削除・移動・書き出しされます。CS Valley はCS Mapの谷だけを残し、ほかを薄くしたもので、別のベースレイヤーの上に重ねて使います。QGISのレイヤーやメイン地図には追加せず、選んでいる解析のものを **Layer Settings > Tile Layer / Background Layer** の選択肢に出して、プレビューでだけ描きます。解析を切り替えると、その解析のものに入れ替わります。**Set As Layer** をオンにすると解析の後に **Tile Layer** に設定します（両方作ったときは **Prefer CS Valley** で CS Valley を選びます）。**Export to Project** では、メイン地図を隠さないよう、命名グループの一番下にチェックを外して加えます。5m以上の粗いDEMでは使えません。以前の版が `cs_map` フォルダに書き出したファイルはそのまま残ります。
+**Terrain Data > CS Map Products** で **CS Map**・**CS Valley** にチェックすると、**Run Analysis** のときに解析と同じDEMから作ります。解析番号のフォルダ（`cs_map.tif`、`cs_valley.tif`）に入り、解析と一緒に削除・移動・書き出しされます。CS Valley はCS Mapの谷だけを残し、ほかを薄くしたもので、別のベースレイヤーの上に重ねて使います。選んでいる解析のものを **Layer Settings > Tile Layer / Background Layer** の選択肢に出して、プレビューに描きます。選んでいる解析の CS Map・CS Valley は、レイヤーパネルの `Run <番号>` グループの中の **CS** グループにも入ります。プレビューに描いているものにはチェックが入ります。解析を切り替えると、その解析のものに入れ替わります。**Set As Layer** をオンにすると解析の後に **Tile Layer** に設定します。表示はオンにしません（両方作ったときは **Prefer CS Valley** で CS Valley を選びます）。**Export to Project** では、メイン地図を隠さないよう、命名グループの一番下の **CS** にチェックを外して加えます。5m以上の粗いDEMでは使えません。以前の版が `cs_map` フォルダに書き出したファイルはそのまま残ります。
 
 > **注意:** 本プラグインでは、流量・湿潤・地形特徴などの解析データを判断しやすいよう、CS系地形表現の色味を調整しています。
 
@@ -358,9 +375,26 @@ CS立体図は長野県林業総合センターが考案した地形表現図法
 
 ---
 
+## 解析番号のグループ（レイヤーパネル）
+
+**Analysis Layer Display** で解析番号を選ぶと、その解析の結果をすべて、レイヤーパネルの `Run <番号>` グループにチェックを外して入れます。プラグインの表示ボタンはチェックを入れ外しするだけです。レイヤーパネルで変えたこと（チェック・不透明度・順番）はプラグインに取り込みません。
+
+- グループの中の **Flow Estimation** には Peak load・Mean load・Time load、**Overall Risk** には Overall Risk Index と High Risk Areas が入り、プラグインのボタンと同じく、それぞれ1つだけを表示します。**CS** にはその解析の CS Map と CS Valley が入り、両方を表示できます。プラグインでレイヤーを表示すると、その上のグループのチェックも入れます。
+- Flow Buffer はプラグインを開いている間だけ作り、閉じるとグループから外します。残したいときは **Export to Project** を使ってください。
+- プラグインを閉じてもグループは残るので、メイン地図で結果を切り替えられます。プラグインの窓がほかの窓の後ろに回ったとき、最小化したとき、閉じたときは、レイヤーパネルでグループとその中の Flow Estimation・Overall Risk・CS を開きます。
+- **Close Run**（**Export to Project** の左）は、グループをプロジェクトから外し、選択欄を **Select Run** に戻します。解析のファイルは残るので、選び直せばまた表示できます。
+- プロジェクトにこのグループがある状態でプラグインを開いたとき、またはプロジェクトを開いたときは、その解析を開くかを確認します。**Open** はプラグインで表示していたとおりに開き、**Start a new analysis** はグループを外します（ファイルは残ります）。
+- 上書きの解析を始めると、前の結果を外している間、**Clearing the previous run…** の後ろに動くブロックを出します。
+
+Named Export も同じ構成です。
+
+---
+
 ## 沢地形の流向方式（Valley / TWI）
 
 沢地形（Valley Terrain）解析では、TWI計算と沢ゾーン抽出のときに**水の流し方（流向方式）**を選べます。この選択は**沢地形（TWI）にのみ**適用され、流量推測は常にD8です。3方式は「沢の線のくっきりさ」と「湿り分布の正確さ」のトレードオフになります。
+
+水を流す前に、DEMの閉じた窪地と平らな並びを埋めるので、小さな窪地で沢が途切れて、その下流が欠けることはありません。TWI の傾斜は元のDEMのものを使います。
 
 > ℹ️ **下の画像は各方式の挙動の違いを示す説明用の比較図であり、解析成果物ではありません。** 違いを示すためだけにサンプルDEM（2mリサンプル）で描画したものです。実際の出力ラスタ／ベクタは解析を実行して生成されます。
 
@@ -483,7 +517,7 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 
 条件の変わらない結果は、計算し直さずにその解析のものを使います。対象は Slope Stability・Valley Terrain・Flow Estimation（DSM ファイルも同じときだけ）・CS Map・CS Valley です。使い回すのは、プラグインの版と解析の格子が同じ解析からだけです。Hillshade・Elevation Background・Overall Risk は毎回計算し直します。使い回したものは、解析後のメッセージに出ます。Snap to Last Run を使わない上書きでは、すべて計算し直します。
 
-範囲と DEM の記録は 2.0.4 から行うため、それより前の解析では、一度解析し直すと出るようになります。DEM ファイルを作り直したとき（VS のタイルを取り直したときなど）や、データを別のフォルダ・PC へ移したときも出ません。
+範囲と DEM の記録は 2.1.0 から行うため、それより前の解析では、一度解析し直すと出るようになります。DEM ファイルを作り直したとき（VS のタイルを取り直したときなど）や、データを別のフォルダ・PC へ移したときも出ません。
 
 ### CRS推奨
 
@@ -526,7 +560,7 @@ AWS S3上のバーチャル静岡オープンデータを使用する機能で�
 1. ラスターツールバーの **FOL** アイコンをクリックしてプラグインウィンドウを開く
 2. **Terrain Data** でDEMソースを選択
 3. **レイヤー設定** で背景・タイル・GPKGレイヤーを設定
-4. 地形解析を実行 — 解析結果は解析番号グループとしてQGISレイヤーパネルに追加
+4. 地形解析を実行 — 解析結果はレイヤーパネルの解析番号のグループにチェックを外して追加。プラグインの表示ボタンでチェックを入れる
 5. 結果を識別しやすい名前で残す場合は、解析番号を選んで **Export to Project** を押す — **Named Exports** へ移動
 6. プレビューパネルの操作で、実行中または名前付きの解析レイヤーを表示・編集
 

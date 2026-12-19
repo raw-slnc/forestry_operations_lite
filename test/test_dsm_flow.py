@@ -347,8 +347,9 @@ class RecoveryAndRecordTests(unittest.TestCase):
             dummy._terrain_output_dir.return_value = folder
             ui.ForestryOperationsLiteDockWidget._update_analysis_condition_label(dummy, "001")
             text = dummy.lblAnalysisCondition.setText.call_args.args[0]
-            self.assertIn("DSM auto: 75.0% / Manual fallback: 25.0%", text)
-            self.assertIn("Fallback: C=0.7", text)
+            self.assertIn("DSM auto</td><td style='padding:0 4px;'>:</td><td>75.0% / Manual fallback: 25.0%</td>", text)
+            self.assertIn("Fallback</td><td style='padding:0 4px;'>:</td><td>C=0.7", text)
+            self.assertLess(text.index("Fallback</td>"), text.index("DSM auto</td>"))  # DSM は一番下
             self.assertIn("/data/dsm.tif", dummy.lblAnalysisCondition.setToolTip.call_args.args[0])
             stored.pop("flow_coefficients")
             path.write_text(json.dumps(stored))

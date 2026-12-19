@@ -4,6 +4,7 @@
   compute_hillshade  : 陰影起伏（0-255）を計算
   compute_curvature  : 平均曲率（ラプラシアン）を計算
   compute_shc        : SHC = 曲率の局所標準偏差（FOP用）
+  fill_depressions   : 閉じた窪地・平らな並びを埋める（沢地形の集水用）
   d8_flow_direction  : D8流向コードを返す
   flow_accumulation  : 上流集水セル数を累積（D8）
   mfd_proportions    : MFD（多方向）の分配率 (rows,cols,8) を返す
@@ -144,6 +145,70 @@ def compute_shc(dem, cell_size, window=5):
     shc = np.where(cnt > 1.5, np.sqrt(var), 0.0)
     shc[np.isnan(dem)] = np.nan
     return shc.astype(np.float32)
+
+
+# 窪地を埋めたところ・平らな並びに付ける、わずかな上り（m）。水が流れ続けるように。
+FILL_FLAT_RISE = 1e-4
+
+
+def fill_depressions(dem, progress_cb=None):
+    """閉じた窪地と平らな並びを埋めた DEM を返す（沢地形の集水用。NaN は NaN のまま）。
+
+    Quick Landscape Analysis Explorer の terrain/valley_flow.py（同じ作者）と同じ
+    方法：データの縁から内へ、低いセルから順に取り（priority flood、Barnes et al.
+    2014）、周りより低い・同じ高さのセルは FILL_FLAT_RISE だけ高くして埋める。
+    どのセルからも縁まで下りが続くので、D8 でも流れが途中で止まらない。
+    計算は float64（float32 では 1e-4 m の差が高い標高で消えるため）。
+    """
+    import heapq
+    rows, cols = dem.shape
+    z = np.where(np.isfinite(dem), dem, np.nan).astype(np.float64)
+    filled = z.ravel().copy()
+    valid = np.isfinite(filled)
+    done = ~valid
+    # データの縁：グリッドの端と、NaN の隣のセル
+    pad = np.pad(~valid.reshape(rows, cols), 1, constant_values=True)
+    edge = valid.reshape(rows, cols) & (
+        pad[:-2, 1:-1] | pad[2:, 1:-1] | pad[1:-1, :-2] | pad[1:-1, 2:]
+        | pad[:-2, :-2] | pad[:-2, 2:] | pad[2:, :-2] | pad[2:, 2:]
+    )
+    start = np.flatnonzero(edge.ravel())
+    heap = list(zip(filled[start].tolist(), start.tolist()))
+    heapq.heapify(heap)
+    done[start] = True
+    offsets = (-cols - 1, -cols, -cols + 1, -1, 1, cols - 1, cols, cols + 1)
+    col_steps = (-1, 0, 1, -1, 1, -1, 0, 1)
+    pop, push = heapq.heappop, heapq.heappush
+    values = filled.tolist()
+    done_list = done.tolist()
+    total = len(values)
+    n_valid = int(valid.sum()) or 1
+    count = 0
+    while heap:
+        level, cell = pop(heap)
+        count += 1
+        if progress_cb is not None and not count % _PROGRESS_EVERY:
+            progress_cb(count / n_valid)
+        column = cell % cols
+        for offset, step in zip(offsets, col_steps):
+            other = cell + offset
+            if other < 0 or other >= total:
+                continue
+            if not 0 <= column + step < cols:
+                continue
+            if done_list[other]:
+                continue
+            done_list[other] = True
+            height = values[other]
+            if height <= level:
+                height = level + FILL_FLAT_RISE
+                values[other] = height
+            push(heap, (height, other))
+    out = np.array(values, dtype=np.float64).reshape(rows, cols)
+    out[~valid.reshape(rows, cols)] = np.nan
+    if progress_cb is not None:
+        progress_cb(1.0)
+    return out
 
 
 def d8_flow_direction(dem):

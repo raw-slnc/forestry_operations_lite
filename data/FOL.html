@@ -135,7 +135,7 @@
   /* 画像と、注意などの囲みは下げない */
   .sec h3 ~ .figure, .sec h3 ~ .note, .sec h3 ~ .important-note { margin-left: 0; }
   .sec h3 ~ table.figure { width: 100%; }
-  .legend-row { display: flex; flex-wrap: wrap; align-items: center; gap: 1px; margin: 6px 0 4px; font-size: 0.85em; }
+  .legend-row { display: flex; flex-wrap: wrap; align-items: center; gap: 1px; margin: 6px 0 4px; padding-left: 16px; font-size: 0.85em; }
   .legend-row .legend-name { color: #464646; margin-right: 6px; }
   .legend-row .lg { min-width: 2.6em; padding: 0 0.5em; text-align: center; border: 1px solid #969696; color: #282828; }
   .legend-row .lg-gap { width: 14px; }
@@ -162,7 +162,7 @@
 
 <div class="concept-link">
   <div class="concept-title">Before Using The Results In Field Planning</div>
-  <div class="concept-text">Forestry Operations Lite is a lightweight terrain-checking tool for reviewing forestry roads, harvesting, tending, and simple drainage in detailed mountain terrain. It combines QGIS-based terrain analysis with field knowledge to support site judgment and explanatory materials. It is intended for forestry sites that want to connect terrain analysis and field judgment directly in QGIS without relying on a dedicated system.</div>
+  <div class="concept-text">Forestry Operations Lite helps you read detailed mountain terrain when planning forestry roads, harvesting, tending, and simple drainage. It combines terrain analysis in QGIS with field knowledge to support planning decisions and explanatory materials, without requiring a dedicated system.</div>
   <a class="concept-button" href="field_design_note.html">Open Field Design Support Note</a>
 </div>
 
@@ -190,17 +190,17 @@ missing, close QGIS and run in Command Prompt from your QGIS install's <code>bin
 </div>
 
 <h3>DEM / DSM/DTM Data</h3>
-<p>The plugin prepares a square, metre-based analysis DEM automatically, then aligns DSM to its final grid. Suitable projected CRSs are retained; geographic and Web Mercator DEMs are converted to local UTM. Keep the source CRS defined and use the same height datum for DEM and DSM. Source files are preserved; changing the project display CRS is not required. Preparation details are recorded in <code>params.json</code>.</p>
+<p>Use DEM and DSM data with correctly defined CRSs and the same height datum. The plugin prepares a metre-based analysis DEM with square cells and aligns the DSM to that grid. Suitable projected CRSs are retained; geographic and Web Mercator data are converted to local UTM. Source files are preserved, and you do not need to change the project display CRS. Preparation details are recorded in <code>params.json</code>.</p>
 <ul>
-  <li>Select a general-purpose DEM, or one covering the area where you'll run the terrain analysis.</li>
+  <li>Select a DEM covering the area you want to analyze. A general-purpose DEM covering a wider area can also be used.</li>
   <li>Select a DSM covering the same extent as the DEM data.</li>
-  <li>The DSM is aligned to the final analysis DEM grid. Valid DSM cells use canopy-height-based runoff and velocity coefficients; missing cells use the editable fallback coefficients. Read/alignment failures offer Retry, Continue without DSM, or Cancel.</li>
-  <li>Analysis Conditions shows DSM coverage and any manual fallback. Applied settings and the actual DSM path are saved in <code>params.json</code>. Older runs without these records show that DSM usage is not recorded.</li>
+  <li>Where DSM data is available, its height above the analysis DEM provides canopy height, which determines runoff and velocity coefficients. Missing cells use the editable fallback coefficients. If reading or alignment fails, choose Retry, Continue without DSM, or Cancel.</li>
+  <li>Check DSM coverage and fallback settings in Analysis Conditions. The settings and actual DSM path are saved in <code>params.json</code>. Older results without these records show DSM usage as not recorded.</li>
 </ul>
 
 <h4>Virtual Shizuoka Features</h4>
 <ul>
-  <li>When using Virtual Shizuoka data, first pan or zoom the Design Preview to the area you want to analyze, then select VS LP/Grid DTM or VS LP -&gt; DSM. The plugin fetches data for the preview extent at the time of selection.</li>
+  <li>Virtual Shizuoka data is fetched for the Design Preview extent at the time of selection. First pan or zoom to the area you want to analyze, then select VS LP/Grid DTM or VS LP -&gt; DSM.</li>
   <li>The fetched Virtual Shizuoka data extent is not continuously shown as a boundary in the preview. When the analysis area extends beyond the fetched VS LP/Grid DTM, the plugin asks whether to fetch it again (see <em>Re-fetching before analysis</em> below); VS LP -&gt; DSM is fetched again together with it.</li>
   <li>Local DEM/DSM files can be analyzed with partial overlap, using the available data. For Virtual Shizuoka data, fetching the data for the intended analysis range first avoids re-fetching at analysis time.</li>
   <li>VS LP -&gt; DSM downloads LAS files (~237 MB per tile) into <code>vs_lp_ground/</code> under the analysis output folder. There is no time-based expiry: after each successful VS LP -&gt; DSM run only the LAS tiles used by that run are kept and older LAS files are removed. Re-running the same area reuses the cached LAS without re-downloading. Delete <code>vs_lp_ground/</code> manually to reclaim space.</li>
@@ -215,7 +215,7 @@ missing, close QGIS and run in Command Prompt from your QGIS install's <code>bin
 <ul>
   <li>The DEM / DSM browser lists these sources only when the Design Preview overlaps the country: <strong>AHN4 DTM / DSM</strong> (Netherlands, 0.5 m), <strong>IGN LiDAR HD MNT / MNS</strong> (France, 0.5 m) and <strong>LINZ DEM</strong> (New Zealand, 1 m, DEM only).</li>
   <li>The DEM is fetched for the current Design Preview extent. For the Netherlands and France, the DSM from the same survey is then fetched automatically for the DEM extent.</li>
-  <li>The DSM row can be cancelled, cleared and fetched again on its own. A DSM chosen later is also fetched for the DEM extent, so moving the map does not shift it. Clearing the DEM also clears the matching DSM.</li>
+  <li>You can cancel, clear, or re-fetch the DSM independently of the DEM. A DSM selected later is still fetched for the DEM extent, so moving the map does not shift the fetch area. Clearing the DEM also clears its matching DSM.</li>
   <li>Fetched files are saved in <code>analysis_dem/netherlands/</code>, <code>france/</code> and <code>new_zealand/</code> under the analysis output folder. When a file fetched earlier from the same source already covers the needed extent, it is used without downloading again. Fetched data is deleted automatically (see Data Deletion).</li>
   <li>LINZ DEM tiles are LERC-compressed. If the GDAL bundled with QGIS cannot read LERC (for example the Flatpak build), the plugin says so and does not fetch.</li>
 </ul>
@@ -225,13 +225,13 @@ missing, close QGIS and run in Command Prompt from your QGIS install's <code>bin
 </div>
 
 <h4>Re-fetching before analysis</h4>
-<p>For auto-fetched DEM sources (GSI, Terrarium, Virtual Shizuoka, Nagano, Netherlands, France, New Zealand), the analysis uses the DEM already fetched. Only when the analysis area extends beyond it, the plugin asks whether to fetch it again: <strong>OK</strong> re-fetches the DEM (and the DSM, if set) and then runs the analysis; <strong>No</strong> cancels the run. Local DEM/DSM files are analysed on the overlapping part without asking.</p>
+<p>For auto-fetched sources (GSI, Terrarium, Virtual Shizuoka, Nagano, Netherlands, France, New Zealand), the analysis first uses the DEM already available. If the analysis area extends beyond it, a confirmation appears. Choose <strong>OK</strong> to re-fetch the DEM and any configured DSM, then run the analysis; choose <strong>No</strong> to cancel. Local DEM/DSM files are analyzed on the overlapping part without this confirmation.</p>
 
 <h4>Snap to Last Run</h4>
-<p>With <strong>Overwrite existing files</strong> checked, <strong>Snap to Last Run</strong> appears next to it when the run to be overwritten was made from the same DEM file as the current one (same location, size and modified time) and its analysis area lies inside the current DEM. Otherwise it is hidden. It is off by default.</p>
-<p>Ticking it shows the area of that run in Design Preview and turns off <strong>Lock Map</strong>. The analysis then uses exactly that area, whatever the preview shows. Resizing the window keeps it; moving or zooming the preview (including the buttons that match it to the main map) unticks it, and the analysis follows the preview as usual. Tick it again to return to the area of that run.</p>
-<p>Results whose settings have not changed are taken from that run instead of being calculated again: Slope Stability, Valley Terrain, Flow Estimation (also only with the same DSM file), CS Map and CS Valley. Results are reused only from a run made with the same plugin version and the same analysis grid. Hillshade, Elevation Background and Overall Risk are always calculated again. The message after the analysis lists what was reused. Without Snap to Last Run, an overwrite calculates everything again.</p>
-<p>The area and DEM are recorded from version 2.0.4, so runs made earlier need one new analysis before the option appears. It is also not offered after the DEM file has been made again (for example, after fetching VS tiles again) or after the data has been moved to another folder or PC.</p>
+<p>When you enable <strong>Overwrite existing files</strong>, <strong>Snap to Last Run</strong> appears beside it if the previous run can be used. Its DEM must match the current file in location, size, and modification time, and its analysis area must lie inside the current DEM. The option is off by default.</p>
+<p>Enable it to show the previous run's area in Design Preview and turn off <strong>Lock Map</strong>. Analysis then uses that fixed area, even if you resize the window. Panning or zooming the preview, including matching it to the main map, turns the option off and returns to analysis of the preview extent. Enable it again to return to the previous run's area.</p>
+<p>When overwriting the same area, unchanged results are reused to save calculation time. This applies to Slope Stability, Valley Terrain, Flow Estimation, CS Map, and CS Valley, provided the plugin version and analysis grid match. Flow Estimation also requires the same DSM file. Hillshade, Elevation Background, and Overall Risk are always recalculated. The completion message lists the reused results. Overwriting without Snap to Last Run recalculates everything.</p>
+<p>The required area and DEM records are saved from version 2.1.0 onward. For older results, run the analysis once more to make the option available. Rebuilding the DEM file (for example, by re-fetching VS tiles) or moving the data to another folder or PC prevents it from matching the previous file.</p>
 
 <h3>TIF / ZIP Layout</h3>
 <table>
@@ -261,10 +261,10 @@ missing, close QGIS and run in Command Prompt from your QGIS install's <code>bin
 <h2>Parameter Setting Hints</h2>
 
 <h3>Slope Stability (Infinite Slope Model)</h3>
-<p>Computes the slope stability factor of safety (FS) using the infinite slope model.<br>
-FS is calculated from slope angle, internal friction angle, cohesion, soil depth, and saturation ratio.<br>
+<p>The infinite slope model expresses slope stability as a factor of safety (FS).<br>
+FS is calculated from terrain slope and the entered friction angle, cohesion, soil depth, and saturation ratio.<br>
 <strong>FS &lt; 1.0: collapse risk　/ FS &lt; FS threshold: caution</strong><br>
-All parameters describe the properties of the "topsoil down to the hard layer".</p>
+Use the properties of the topsoil down to the hard layer for the soil parameters.</p>
 
 <table>
   <tr><th>Parameter</th><th>Guideline / how to check on-site</th></tr>
@@ -305,16 +305,16 @@ All parameters describe the properties of the "topsoil down to the hard layer".<
   <tr>
     <td><strong>FS threshold</strong></td>
     <td>
-      Not a physical value — a review setting (default 1.2). See <em>How to use the FS threshold</em> below.
+      Sets the area flagged for caution (default 1.2). For guidance, see <em>How to use the FS threshold</em> below.
     </td>
   </tr>
 </table>
 
 <h4>How to use the FS threshold (design FS)</h4>
-<p>FS itself is a physical quantity computed from the four site parameters (φ, c', z, m). The FS threshold is <strong>not</strong> a physical value — it is how conservative you choose to be, set from the consequence of failure, the permanence of the operation, and the level of uncertainty. It is not a per-site number; site conditions go into the four parameters.</p>
+<p>FS is the calculated measure of slope stability; the FS threshold <strong>sets which areas are flagged for caution</strong>. Describe site soil conditions through the four parameters (φ, c', z, m), and choose the threshold according to the consequences of failure, the permanence of the operation, and uncertainty.</p>
 <ul>
-  <li><strong>FS 1.0</strong> is the slope-stability boundary — the state where the forces are in balance.</li>
-  <li><strong>FS threshold</strong>: how far above 1.0 the "caution" net is cast.</li>
+  <li><strong>FS 1.0</strong>: the boundary where sliding and resisting forces are in balance.</li>
+  <li><strong>FS threshold</strong>: raising it above 1.0 widens the area flagged for caution.</li>
 </ul>
 <table>
   <tr><th>FS threshold</th><th>When to use (guide)</th></tr>
@@ -326,11 +326,9 @@ All parameters describe the properties of the "topsoil down to the hard layer".<
 
 <h4>How to read this judgment</h4>
 <div class="legend-row"><span class="legend-name">Slope Stability (slope)</span><span class="lg" style="background:#6abb84">10°</span><span class="lg" style="background:#c5e69e">13°</span><span class="lg" style="background:#dff1b7">20°</span><span class="lg" style="background:#f8fcd0">41°</span><span class="lg" style="background:#edd9bb">61°</span></div>
-<p>The legend angles are calculated for each run from its soil settings (φ', c', z, m); changing them changes the angles.
-Above: φ' 33°, c' 2 kPa, z 0.5 m, m 0.5 — with these settings, slopes steeper than 41° are unstable (FS below 1). Very steep slopes (around 60° or more) appear more stable again.
-These angles are not the road-construction slope classes (see below).</p>
+<p>The legend angles change with the soil settings (φ', c', z, m). The example above uses φ' 33°, c' 2 kPa, z 0.5 m, and m 0.5: slopes steeper than 41° appear unstable (FS below 1). Above about 60°, the formula makes slopes appear more stable again. The note below explains how these angles differ from road-construction slope classes.</p>
 <div class="note">
-The plugin looks at the stability of the mountainside <em>before</em> a forest road is built (the natural slope). "Caution" means that slope is already on the more failure-prone side — it is not a statement about what angle a forest road can or cannot be built on. Construction-guideline slope classes (e.g. Japan's 25°/35° bands) are a guide to earthwork volume and whether structures are needed once a road is built — a different question. Do not compare the two numbers directly. Planning a forest road also involves conditions the plugin does not look at: securing fill material, disposing of surplus soil, handling stumps and roots, drainage, and more.
+This analysis evaluates the natural slope <em>before</em> a forest road is built. “Caution” identifies a more failure-prone slope, rather than a construction angle limit. Road-construction slope classes (e.g. Japan's 25°/35° bands) concern earthwork volumes and the need for structures, so they cannot be compared directly with angles derived from FS. Road planning also requires consideration of fill supply, surplus soil and stump disposal, and drainage.
 </div>
 <p>The "construction guideline" referenced above is Japan's forest-road construction standard (作設指針). If you are working under a different country's or region's standard, substitute your own local guideline for the same comparison.</p>
 <p><strong>Sources</strong><br>
@@ -342,6 +340,7 @@ The plugin looks at the stability of the mountainside <em>before</em> a forest r
 <h3>Valley Terrain (TWI)</h3>
 <p>TWI (Topographic Wetness Index) = ln(A / tan(β)) identifies wet zones.<br>
 Higher values indicate valleys/lowlands where water tends to accumulate.</p>
+<p>Before flow directions are calculated, closed hollows and flat areas in the DEM are filled to keep small depressions from interrupting valley paths. The slope used for TWI is taken from the original DEM.</p>
 
 <table>
   <tr><th>Parameter</th><th>Concept</th></tr>
@@ -360,9 +359,8 @@ Higher values indicate valleys/lowlands where water tends to accumulate.</p>
 </table>
 
 <h3>Flow Direction Method (Valley/TWI only)</h3>
-<p>Choose from 3 methods for <strong>how water is routed</strong> when computing TWI and valley zones.
-This choice affects <strong>Valley Terrain (TWI) only</strong> — flow estimation always uses D8.<br>
-It's a trade-off between "how sharp the valley lines are" and "how accurate the wetness distribution is".</p>
+<p>Choose one of three <strong>flow-routing methods</strong> according to whether you want to trace valley lines or examine wet terrain as an area. This setting applies to <strong>Valley Terrain (TWI) only</strong>; flow estimation always uses D8.<br>
+The examples below compare the resulting lines and wetness patterns.</p>
 
 <table class="figure">
   <tr>
@@ -398,54 +396,26 @@ It's a trade-off between "how sharp the valley lines are" and "how accurate the 
   <tr><td>D∞</td><td>approx. 5.4</td><td>2.21 ha</td><td>3.1%</td></tr>
   <tr><td>MFD</td><td>approx. 5.9</td><td>2.87 ha</td><td>4.0%</td></tr>
 </table>
-<p><strong>How to read this:</strong> A method with a small share and thin lines (D8) points to
-"dangerous channels." A method with a large share and thick areas (MFD) represents
-"the valley terrain itself" as a surface.</p>
-<p>Because the catchment scale differs by method, <strong>the TWI threshold needed to match the same
-valley area shifts between methods</strong>. When switching methods, re-adjust the <strong>TWI threshold</strong>
-above (e.g., 5.2 for D8 → around 5.9 for MFD).</p>
+<p><strong>How to read this:</strong> In this sample, D8 traces concentrated flow as thin lines, while MFD shows the wider valley terrain as an area. Read the area share together with line width to understand the difference.</p>
+<p>Changing how flow is distributed also changes <strong>the TWI threshold needed to extract a similar valley area</strong>. Adjust the <strong>TWI threshold</strong> when switching methods. In this sample, 5.2 for D8 corresponds to around 5.9 for MFD.</p>
 
 <div class="note">
-  The three images above are <strong>illustrative renderings showing the behavioral differences between
-  methods</strong>, not plugin output. They were rendered from a sample DEM (2m resampled) solely to
-  illustrate the differences. Actual output (<code>twi.tif</code>, <code>valley_zones.gpkg</code>) is
-  generated by running the analysis.
+  The three images are <strong>illustrative renderings of the differences between methods</strong>, made from a sample DEM resampled to 2m. They are not plugin output. Run the analysis to generate the actual results (<code>twi.tif</code>, <code>valley_zones.gpkg</code>).
 </div>
 
 <h3>Flow Load Estimation (Time-Area Method / Clark Unit Hydrograph)</h3>
-<p>Estimates the hydraulic load along drainage paths by the time-area method.
-The upstream area of every cell is split into equal-travel-time bands (isochrones),
-convolved with a design-storm hyetograph, then routed through one linear reservoir
-(<code>R = 0.75 × Tc</code>). Three "load" layers are produced:</p>
+<p>The time-area method estimates where rainwater gathers along drainage paths and how quickly it arrives. The upstream area of each cell is grouped by travel time and combined with the rainfall time series, then routed through one linear reservoir (<code>R = 0.75 × Tc</code>). Read the results through three load layers:</p>
 <table>
   <tr><th>Layer</th><th>Meaning</th></tr>
   <tr><td><strong>Peak load</strong>&nbsp; Qp [m³/s]</td>
-      <td>Maximum instantaneous discharge — the acute load. Highest where a steep,
-      compact catchment concentrates its flow in sync. Used to identify where crossing
-      or culvert capacity, scour protection, and the width of the exposed zone require
-      closer consideration.</td></tr>
+      <td>Maximum instantaneous discharge. It is highest where a steep, compact catchment delivers water at the same time, and helps locate places requiring closer review of crossing or culvert capacity, scour protection, and the width of the exposed zone.</td></tr>
   <tr><td><strong>Mean load</strong>&nbsp; Qm [m³/s]</td>
-      <td>Event volume divided by the local response time (<code>duration + Tc</code>)
-      — the sustained load. Suppressed where Tc is large. <code>Peak ÷ Mean</code>
-      indicates flashiness.</td></tr>
+      <td>Event runoff volume divided by the response time (<code>duration + Tc</code>), representing sustained load. Longer Tc reduces the value. <code>Peak ÷ Mean</code> indicates how strongly discharge concentrates into a brief peak.</td></tr>
   <tr><td><strong>Time load</strong>&nbsp; Tc [h]</td>
-      <td>Time of concentration — how fast the upstream area responds. Near zero on
-      hillslopes and headwaters, largest toward the basin outlet.</td></tr>
+      <td>Time for water to arrive from the upstream area. It is near zero on hillslopes and at headwaters, and increases toward the basin outlet.</td></tr>
 </table>
-<p><strong>Why D8, and why depressions are not filled:</strong> Following the same idea as
-the Flow Direction Method section above, where D8 is suited to locating the lines where water
-concentrates, Flow Load is always computed with D8. On fine LiDAR DEMs of around 0.5 m, valleys
-are recorded in detail; spreading water across many cells as MFD does makes the flow merge with
-the valleys, and overlaying it on Valley Terrain loses its meaning.
-Standard hydrological workflows fill DEM depressions before deriving flow directions;
-FOL deliberately does not. Flow is interrupted at micro-depressions, so accumulation is divided
-into short reaches, which makes it easier to read which gully the rain gathers in when overlaid
-on Valley Terrain. Infiltration into the soil is not modelled, so the result does not look like
-water flow itself, but read together with Valley Terrain it works as an effective indicator.</p>
-<p>Flow Load is an indicator for comparing how water gathers at different places within the same
-analysis. How depressions and flats appear depends not only on DEM resolution but also on how the
-DEM was produced (such as the vertical step of recorded elevations and the interpolation method),
-so comparing values between analyses made from different data is not appropriate.</p>
+<p><strong>Why D8, and why depressions are not filled:</strong> Flow Load always uses D8 so that concentrated flow paths can be read over Valley Terrain. On fine LiDAR DEMs of around 0.5 m, distributing flow widely as MFD does makes it harder to distinguish those paths from the valley terrain. Leaving depressions unfilled interrupts flow at small hollows and divides accumulation into short reaches, helping show which gully collects the rain. Infiltration is not modeled, so read this as an indicator alongside Valley Terrain, rather than a reproduction of actual water flow.</p>
+<p>Compare how water gathers at different places within the same analysis. Depressions and flats depend on DEM resolution, elevation recording increments, and interpolation, so values from analyses using different data are not directly comparable.</p>
 <p>This is a planning guideline, not an exact hydraulic solution. It assumes a
 linear, time-invariant response, overland flow on small-to-medium catchments
 (order of a few km² or less), a single triangular design storm, and D8 flow routing.
@@ -456,13 +426,7 @@ USDA NRCS National Engineering Handbook, Part 630.</p>
   <tr><th>Parameter</th><th>Concept</th></tr>
   <tr>
     <td><strong>i_peak (peak rainfall intensity)</strong></td>
-    <td>Peak intensity of the design storm [mm/h]. Must be at least the mean
-    intensity (<code>total ÷ duration</code>). The design storm is a triangle that
-    holds the total within the duration, so a value below twice the mean intensity
-    is computed as twice the mean intensity (e.g. 100 mm in 3 h: 50 mm/h is
-    computed as 66.7 mm/h). The three rain fields bound each
-    other dynamically — an inconsistent combination cannot be entered, and a
-    field flashes when it is pinned by the constraint.</td>
+    <td>Enter the design storm's peak intensity [mm/h]. The minimum input is the mean intensity (<code>total ÷ duration</code>). However, the calculation uses a triangular storm that fits the total rain within the duration, so inputs below twice the mean are calculated at twice the mean (e.g. 100 mm in 3 h with an input of 50 mm/h is calculated at 66.7 mm/h). The three rainfall fields constrain each other to prevent inconsistent combinations. A field flashes when a constraint adjusts its value.</td>
   </tr>
   <tr>
     <td><strong>Total precipitation</strong></td>
@@ -539,27 +503,10 @@ Used to check for interference with the drainage network when planning road/skid
 poor drainage, weak ground, and higher mud risk.</p>
 
 <h3>Flow Load Estimation</h3>
-<p>Estimates the hydraulic load along drainage paths by the time-area method
-(Clark unit hydrograph). Produces three layers: <strong>Peak load</strong> (acute),
-<strong>Mean load</strong> (sustained), and <strong>Time load</strong> (Tc, response
-speed). Peak and Mean differ by terrain concentration as well as by the storm's
-peakiness. When DSM is set, the runoff and velocity coefficients vary per cell
-from canopy height (DSM − DEM): 3 m or lower is taken as bare ground (runoff
-0.55, velocity 0.60), 10 m or higher as forest (runoff 0.15, velocity 0.30), and
-heights between change them in a straight line (6.5 m: 0.35 and 0.45). Cells
-without DSM use the coefficients entered. Canopy height does not tell the state
-of the ground: a road or trodden ground under trees is taken as forest, and a
-felled area as bare ground.</p>
+<p>The time-area method (Clark unit hydrograph) displays results as <strong>Peak load</strong> (instantaneous concentration), <strong>Mean load</strong> (sustained load), and <strong>Time load</strong> (Tc, response time). Differences between Peak and Mean reflect both rainfall concentration and terrain convergence. With a DSM, canopy height (DSM − DEM) determines runoff and velocity coefficients at each cell: heights of 3 m or less are treated as bare ground (runoff 0.55, velocity 0.60), and heights of 10 m or more as forest (0.15, 0.30). Values vary linearly between them (6.5 m: 0.35 and 0.45). Missing DSM cells use the entered coefficients. Canopy height cannot distinguish ground conditions: roads or compacted ground beneath trees are treated as forest, and felled areas as bare ground.</p>
 
 <h3>Analysis Layer Display (Filter / Buffer)</h3>
-<p>In the Analysis panel, cycling the Flow button switches Peak load → Mean load →
-Time load. <strong>Filter</strong> (Off / Low / Mid) fades out low values to isolate
-the drainage skeleton — Peak and Mean share one filter setting, Time load has its
-own. <strong>Buffer</strong> adds a soft bleed around the flow lines. Peak and Mean
-share one buffer setting, while Time load has its own independent buffer setting.
-For an active numbered run the buffer is a temporary display layer. For a Named Export
-it is stored as a GeoTIFF alongside the analysis files and follows the named layer's
-visibility.</p>
+<p>Each press of the Flow button in the Analysis panel cycles through Peak load → Mean load → Time load. Use <strong>Filter</strong> (Off / Low / Mid) to fade low values and reveal the drainage skeleton. <strong>Buffer</strong> adds a soft bleed around flow lines. Peak and Mean share both settings; Time load can be adjusted independently. For a numbered run, the buffer is temporary and is removed from the group when the plugin closes. For a Named Export, it is saved as a GeoTIFF alongside the analysis files and follows the corresponding layer's visibility.</p>
 
 <h3>Overall Risk / High Risk</h3>
 <div class="legend-row"><span class="legend-name">Overall Risk</span><span class="lg" style="background:#80ce80">0</span><span class="lg" style="background:#bbe5a1">1</span><span class="lg" style="background:#ffe859">2</span><span class="lg" style="background:#ffae59">3</span><span class="lg" style="background:#f2806d">4</span><span class="lg" style="background:#d5596d">5</span><span class="lg" style="background:#a15994">6</span><span class="lg-gap"></span><span class="legend-name">High Risk</span><span class="lg" style="background:#e99797">&nbsp;</span></div>
@@ -571,7 +518,7 @@ is high, together with slopes below the FS threshold.</p>
 <p>Analysis, DEM/DSM fetching and WebODM Importer export run in the background, so QGIS stays responsive. During analysis, the <strong>Run Analysis</strong> button becomes a progress bar showing the percentage, with the current step and the estimated time remaining below it (the estimate is based on the previous run). <strong>Stop</strong> stops the analysis, and <strong>Cancel</strong> on the DEM / DSM row stops a fetch. Switching projects or closing the plugin window cancels a running task and removes its partial files.</p>
 
 <h3>CS Map Products</h3>
-<p>Check <strong>CS Map</strong> and/or <strong>CS Valley</strong> under <strong>Terrain Data &gt; CS Map Products</strong> to create them on <strong>Run Analysis</strong>, from the same DEM as the analysis. They are kept in the analysis run folder (<code>cs_map.tif</code>, <code>cs_valley.tif</code>) and deleted, moved and exported together with the run. CS Valley is the CS Map with only its valleys kept and the rest faint, to lay over other base layers. They are not added to the QGIS layers or the main map: they are listed in <strong>Layer Settings &gt; Tile Layer / Background Layer</strong> for the selected analysis and drawn only in the preview; choosing another analysis shows that analysis's own. <strong>Set As Layer</strong> sets the new one as the <strong>Tile Layer</strong> after the analysis (<strong>Prefer CS Valley</strong> chooses CS Valley when both are made). <strong>Export to Project</strong> adds them to the named group, unchecked at the bottom so they do not hide the main map. Not available for 5 m or coarser DEMs. Files in the <code>cs_map</code> folder written by earlier versions are left as they are.</p>
+<p>Select <strong>CS Map</strong> and/or <strong>CS Valley</strong> under <strong>Terrain Data &gt; CS Map Products</strong> to create them from the analysis DEM when you click <strong>Run Analysis</strong>. CS Valley retains the valleys and fades the rest of the CS Map for use over another base layer. Both are saved in the run folder (<code>cs_map.tif</code>, <code>cs_valley.tif</code>) and are deleted, moved, or exported with the run. To use them in the preview, select them in <strong>Layer Settings &gt; Tile Layer / Background Layer</strong>. They also appear in the <strong>CS</strong> group inside <code>Run &lt;number&gt;</code> in the Layers panel, with the previewed map checked. Switching runs changes the choices to that run's maps. Enable <strong>Set As Layer</strong> to assign a new map to <strong>Tile Layer</strong> automatically after analysis; this leaves its display on/off state unchanged. When creating both maps, <strong>Prefer CS Valley</strong> gives CS Valley priority. <strong>Export to Project</strong> adds them unchecked to the <strong>CS</strong> group at the bottom of the named group, keeping the main map visible. DEMs of 5 m or coarser are not supported. Files written to the <code>cs_map</code> folder by older versions remain in place.</p>
 <div class="note">
   <strong>Input data:</strong> a CS-style map only resolves micro-relief that is genuinely present in the DEM, and it assumes a LiDAR-grade ground surface. A photogrammetric DTM (e.g. from WebODM / drone imagery) has low ground-surface accuracy: under forest canopy the ground is largely interpolated between sparse points, so fine structure in the CS map can be an interpolation artifact rather than real terrain. Prefer LiDAR, or open-terrain / leaf-off captures; treat forested photogrammetric results as indicative only.
 </div>
@@ -586,28 +533,26 @@ is high, together with slopes below the FS threshold.</p>
   CS立体図 is a terrain visualization method proposed by Nagano Prefecture Forestry Research Center. The method is described as open, but exported maps also follow the license and attribution requirements of the input DEM. CS Valley borrows the colour-scheme idea of CS立体図.
 </div>
 
+<h3>Analysis run group (Layers panel)</h3>
+<p>Select a run in <strong>Analysis Layer Display</strong> to add all its results to a <code>Run &lt;number&gt;</code> group in the Layers panel, initially unchecked. The plugin's display buttons toggle the corresponding layer checks. Visibility, opacity, and order changes made in the Layers panel do not update the plugin's settings.</p>
+<ul>
+  <li><strong>Flow Estimation</strong> contains Peak load, Mean load, and Time load; <strong>Overall Risk</strong> contains Overall Risk Index and High Risk Areas. Each of these groups shows one layer at a time. The <strong>CS</strong> group can show both CS Map and CS Valley. When the plugin shows a layer, it also checks its parent groups.</li>
+  <li>Flow Buffers are made only while the plugin is open, and are removed from the group when it is closed. To keep them, use <strong>Export to Project</strong>.</li>
+  <li>The group stays when the plugin is closed, so the results can be switched in the main map. When the plugin window goes behind another window, is minimized or is closed, the group and its Flow Estimation, Overall Risk and CS groups are expanded in the Layers panel.</li>
+  <li><strong>Close Run</strong> (left of <strong>Export to Project</strong>) removes the group from the project and returns the selector to <strong>Select Run</strong>. The run's files are kept; choose it again to show it.</li>
+  <li>If the group is still in the project when you open the plugin or project, you are asked whether to reopen the run. <strong>Open</strong> restores its previous plugin display state; <strong>Start a new analysis</strong> removes the group. Both choices keep the analysis files.</li>
+  <li>When an overwrite analysis starts, moving blocks after <strong>Clearing the previous run…</strong> show that the previous results are being removed.</li>
+</ul>
+<p>Named Exports use the same layout.</p>
+
 <h3>Named Exports</h3>
-<p>Select an active numbered run and click <strong>Export to Project</strong> (first row of
-<strong>Analysis Layer Display</strong>, next to the run selector), then enter a unique
-name. FOL moves the run out of the active sequence into <strong>Named Exports</strong> and
-adds the analysis display layers found for that run to QGIS as a persistent group with
-the same name. The current visibility, opacity, Filter, and Flow Buffer settings become
-the starting display state. QGIS styles are saved as adjacent <code>.qml</code> files;
-enabled Flow Buffers are materialised as real GeoTIFFs. The layers keep the same stacking
-order as the analysis display. A CS Map or CS Valley made with the run is added unchecked at the
-bottom of the group, so it does not hide the main map. The folder also holds the analysis DEM
-(<code>elev_relief.tif</code>, shown as Elevation Background), so a Named Export stays complete
-after its source run or the DEM cache is deleted, and its folder can be moved to another
-project or PC.</p>
-<p>Selecting a Named Export already present in the Layers panel connects FOL directly to
-those real project layers. It does not create a temporary <code>Run &lt;name&gt;</code>
-copy. Visibility, opacity, Filter, and Flow Buffer changes made through FOL are applied
-to the named layers and retained. No second export is needed. A Named Export always uses its own display settings: it does not take over the settings of the analysis runs, and switching back to a run restores the run settings used before the Named Export was selected.</p>
+<p>To save results by name, select a numbered run and click <strong>Export to Project</strong> beside the run selector in the first row of <strong>Analysis Layer Display</strong>, then enter a unique name. The result moves from the numbered list to <strong>Named Exports</strong> and is added to QGIS as a persistent group with that name. Visibility, opacity, Filter, Flow Buffer, and layer order are retained. Styles are saved in adjacent <code>.qml</code> files and enabled Flow Buffers as GeoTIFFs. CS Map and CS Valley are added unchecked to the <strong>CS</strong> group at the bottom, keeping the main map visible. The folder includes the analysis DEM (<code>elev_relief.tif</code>, displayed as Elevation Background), so it remains usable after the source run or DEM cache is deleted. You can also move the folder to another project or PC.</p>
+<p>Selecting a Named Export already present in the Layers panel connects FOL directly to its layers, without creating a temporary <code>Run &lt;name&gt;</code> copy. Changes to visibility, opacity, Filter, and Flow Buffer through FOL are saved directly; no further export is needed. Each Named Export keeps its own display settings, separately from numbered runs. Switching back to a run restores the settings used before selecting the Named Export.</p>
 <div class="note">
-  If the named group has been removed from Layers, selecting its name again asks <strong>Load it permanently into Layers?</strong> <strong>Yes</strong> reloads the saved layers and styles; <strong>No</strong> leaves the current selection and display unchanged. Groups exported by earlier versions (named <code>Forestry Operations Lite - &lt;run&gt;</code> and referring to the run folder) are left as they are. When that run is exported with Export to Project, those earlier groups are removed from the project and replaced by the new named group. If the project is then closed without saving, the plugin reconnects those groups to the Named Export the next time its window opens and shows a notice. Save the project to keep the new locations. The internal storage path is <code>archive/&lt;name&gt;/</code>; <strong>Named Exports</strong> is the user-facing name.
+  Selecting a Named Export that was removed from the Layers panel prompts <strong>Load it permanently into Layers?</strong> Choose <strong>Yes</strong> to reload its saved layers and styles, or <strong>No</strong> to keep the current selection and display. Older <code>Forestry Operations Lite - &lt;run&gt;</code> groups remain usable with their references to numbered run folders. Exporting such a run with Export to Project replaces the old group with a new named group. Save the project afterward. If you close without saving, the plugin reconnects the group to the Named Export next time it opens and displays a notice. <strong>Named Exports</strong> are stored in <code>archive/&lt;name&gt;/</code>.
 </div>
 <div class="note">
-  Runs and Named Exports made with FOL 0.x (the earlier version for QGIS 3) have no Hillshade or Elevation Background. FOL creates them in the background when you show them for a run or select the Named Export, from the analysis DEM on the analysis grid, and adds them to the named group with the plugin's colours. A Named Export uses its own <code>elev_relief.tif</code>; one exported before it held a DEM uses the DEM recorded for the analysis, and if that file is no longer found, the two layers cannot be created and a message says so.
+  Results from FOL 0.x for QGIS 3 lack Hillshade and Elevation Background. When you display these for a run or select a Named Export, FOL creates them in the background from the analysis DEM on the same grid, using the plugin's colours in the named group. A Named Export uses its own <code>elev_relief.tif</code>; older exports without a DEM use the file recorded for the analysis. If that file is also missing, FOL reports that the two layers cannot be created.
 </div>
 <div class="note">
   <strong>Renaming a Named Export.</strong> Remove its group from the Layers panel, save the project, and close QGIS. While QGIS is closed, rename the folder <code>archive/&lt;name&gt;/</code>. Then open the project, select the new name in the analysis run selector, and answer <strong>Yes</strong> to <strong>Load it permanently into Layers?</strong> to load it again. The folder name is used as the group name.
@@ -622,7 +567,7 @@ to the named layers and retained. No second export is needed. A Named Export alw
 
 <ul>
   <li><strong>Requirements:</strong> <code>webodm_importer</code> is installed, and the DEM source is VS LP/Grid (Shizuoka), AHN4 DTM (Netherlands), IGN LiDAR HD MNT (France) or LINZ DEM (New Zealand). The DSM is optional for every source and is included when DSM Data is set.</li>
-  <li><strong>Export</strong> is enabled once the requirements are met, and greyed out while the exported ZIP is still valid, including after the project is reopened. If some orthophoto tiles could not be downloaded, it stays enabled so the export can be retried. If a ZIP with the same DTM/DSM already exists (for example after the same area was fetched again), Export asks whether to use it instead of creating another one. <strong>Open in WODMI</strong> is enabled once a ZIP has been exported and stays enabled until the DTM or DSM changes (a new selection, Clear, or a re-fetch) or the ZIP is deleted. <strong>Cancel</strong> stops an export in progress.</li>
+  <li><strong>Export</strong> becomes available when the requirements are met. After export, it is greyed out while the ZIP remains valid, including after reopening the project. If some orthophoto tiles could not be fetched, it stays available for a retry. If a ZIP for the same DTM/DSM already exists, such as after re-fetching the same area, you are asked whether to reuse it. Open the exported ZIP with <strong>Open in WODMI</strong>. That button becomes unavailable if the DTM or DSM is reselected, cleared, or re-fetched, or if the ZIP is deleted. Use <strong>Cancel</strong> to stop an export in progress.</li>
 </ul>
 
 <table>
@@ -653,9 +598,7 @@ Forestry Operations Lite.</p>
       section appears after the normal local and online data sources.</li>
   <li>The DEM browser lists <code>odm_dem/dtm.tif</code>; the DSM browser lists
       <code>odm_dem/dsm.tif</code>.</li>
-  <li>Datasets exported from Forestry Operations Lite and then imported back through
-      <code>webodm_importer</code> are intentionally excluded, so round-trip FOL outputs
-      do not appear as source data candidates.</li>
+  <li>Data exported from Forestry Operations Lite and imported back through <code>webodm_importer</code> does not appear among the input choices.</li>
 </ul>
 </div>
 
@@ -663,34 +606,15 @@ Forestry Operations Lite.</p>
 <div class="sec">
 <h2>Analysis Logic, Limits, and Intent</h2>
 
-<p>Forestry Operations Lite does not treat any one layer as the answer. It places several
-indicators on the same terrain so that their overlap, separation, and location can be
-examined before forestry work is planned. The values are calculated consistently from the
-selected data and settings, but they remain indicators of the conditions represented by
-that data and scenario.</p>
+<p>Forestry Operations Lite places several indicators on the same terrain to help locate places to check before forestry work. Look at where indicators overlap and where they appear separately. Each value comes from the selected data and settings, so read it in the context of those conditions.</p>
 
 <h3>How the current analysis is constructed</h3>
 <ul>
-  <li><strong>Common terrain:</strong> The DEM supplies elevation, slope, terrain form, flow
-      direction, and upstream accumulation. These form the common spatial framework for the
-      analysis.</li>
-  <li><strong>Slope Stability:</strong> The infinite-slope equation calculates FS from terrain
-      slope and the selected internal friction angle, cohesion, soil depth, and saturation
-      ratio. The same settings are applied across the analysis area as one review scenario;
-      the FS threshold controls how widely caution areas are collected.</li>
-  <li><strong>Valley Terrain / TWI:</strong> Terrain convergence and slope are combined into a
-      wetness indicator. D8, D-infinity, and MFD describe different ways of distributing
-      upslope contribution, while the TWI threshold and minimum catchment area determine
-      which parts are extracted for review.</li>
-  <li><strong>Flow Load:</strong> A design storm is combined with D8 travel time and a
-      time-area / Clark-style linear-storage calculation. Peak, Mean, and Time load show
-      where the selected scenario concentrates quickly, persists, or responds slowly. When
-      a DSM is available, canopy height varies the runoff and velocity coefficients at valid
-      cells; the editable fallback values are used elsewhere. This is a simplified numerical
-      runoff scenario, not an implementation of HEC-HMS or a measured hydrograph.</li>
-  <li><strong>Overall Risk Index:</strong> FS, TWI, and Peak load scores are added to reveal
-      places where indicators overlap. The sum is a review priority, not a probability of
-      failure and not proof of a causal relationship between the component layers.</li>
+  <li><strong>Common terrain:</strong> Elevation, slope, terrain form, flow direction, and upstream accumulation derived from the DEM provide a shared basis for the analyses.</li>
+  <li><strong>Slope Stability:</strong> The infinite-slope equation calculates FS from terrain slope and soil settings, then identifies areas below the FS threshold. Friction angle, cohesion, soil depth, and saturation ratio are applied uniformly across the analysis area.</li>
+  <li><strong>Valley Terrain / TWI:</strong> Convergence and slope indicate wet terrain. Flow is routed using D8, D-infinity, or MFD on a DEM with closed depressions and flats filled; the TWI threshold and minimum catchment area narrow the areas extracted.</li>
+  <li><strong>Flow Load:</strong> A design storm and D8 travel times are combined through the time-area method and Clark-style linear storage. Peak, Mean, and Time load help compare where water concentrates quickly, where load persists, and where response is slow. Cells with DSM data use canopy-based runoff and velocity coefficients; missing cells use the entered fallback values. This is a simplified runoff scenario, not an implementation of HEC-HMS or a measured hydrograph.</li>
+  <li><strong>Overall Risk Index:</strong> FS, TWI, and Peak load scores are added to prioritize places where indicators overlap. The total does not express failure probability or a causal relationship between the indicators.</li>
 </ul>
 
 <h3>Limits to keep visible</h3>
@@ -710,24 +634,12 @@ that data and scenario.</p>
 </ul>
 
 <h3>Why FOL uses indicators</h3>
-<p>Calling the outputs indicators is not a denial of analysis. More accurate terrain data,
-better parameters, and improved methods can bring an analysis closer to actual conditions.
-That improvement can continue, but data and computation do not become the field itself.
-The same applies to larger or institutionally published models: more components provide a
-different and often more detailed approximation, not an automatic claim to truth.</p>
+<p>Results are treated as indicators because they describe a site within the limits of the data and assumed conditions. Better terrain data, settings, and methods can bring them closer to actual conditions, but cannot reproduce every aspect of a site. This also applies to larger or institutionally published models: detail alone does not determine reliability.</p>
 
-<p>Field observation is therefore not used merely to certify whether the map is correct.
-The map helps decide where to look; the site supplies context that the data does not hold;
-and the practitioner updates the work plan from both. Slope Stability, Valley Terrain,
-Flow Load, background terrain, and existing roads should be read together when considering
-road alignment, harvesting and extraction, drainage, crossings, or areas to retain and
-protect.</p>
+<p>Use the map to choose where to look, then add field observations to revise the plan. Read Slope Stability, Valley Terrain, and Flow Load over background terrain and existing roads when considering road alignment, harvesting and extraction, drainage, crossings, and places to retain or protect.</p>
 
 <div class="important-note">
-  FOL does not decide whether work can or cannot be carried out. It provides a common
-  starting point for asking what is happening at a location, what could change through the
-  work, and what should be checked before a decision is made. The final interpretation and
-  decision remain with the people who know and work in the forest.
+  FOL helps organize what is happening at a site, what may change through forestry work, and what to check before deciding whether to proceed. Final interpretation and decisions rest with the people who know and work in the forest.
 </div>
 </div>
 
@@ -741,8 +653,8 @@ longer needed automatically.</p>
 once the project has been saved.</p>
 
 <h3>Last successful analysis</h3>
-<p>Opening a saved project restores its last successful DEM, DSM and analysis settings. Clear, closing, failure and cancellation do not overwrite this record. The record is created after the first successful run with this feature installed; missing files are left unset without downloading them.</p>
-<p>Data Area is available only when a DEM is configured. Blue and green show the configured DEM and DSM. Clear hides the ranges; clearing the DEM also disables Data Area and analysis until a DEM is configured again.</p>
+<p>Opening a saved project restores the DEM, DSM, and settings from its last successful analysis. Recording begins with the first successful run after this feature is installed; Clear, closing, failure, and cancellation do not overwrite the record. Missing input files are left unset and are not fetched automatically.</p>
+<p>Configuring a DEM enables Data Area. Use it to view the configured DEM extent in blue and the DSM extent in green. Clear removes the corresponding extent display. Clearing the DEM also disables Data Area and analysis until a DEM is configured again.</p>
 <p><code>last_analysis/</code> stores the settings per project. The last successful DEM, DSM and VS LAS references are retained for restoration even if the analysis folder is deleted. Copy the project and its data folder together when moving to another PC.</p>
 <h3>Folders and when their data is deleted</h3>
 <table>
@@ -800,7 +712,7 @@ in progress.</p>
 
 <div class="concept-link">
   <div class="concept-title">現場計画に使う前に</div>
-  <div class="concept-text">Forestry Operations Lite は、細かな山地地形での作業道・伐採・保育・簡易排水を検討するための軽量な地形確認ツールです。QGIS と現場知見を組み合わせ、現場判断の補助と説明資料づくりを支援します。専用システムに頼らず、QGIS 上で地形解析と現場判断をつなぎたい林業現場向けです。</div>
+  <div class="concept-text">Forestry Operations Lite は、山地の細かな地形を読み取り、作業道・伐採・保育・簡易排水を検討するためのツールです。専用システムを使わずに、QGIS の地形解析と現場の知見を組み合わせ、計画の判断や説明資料づくりに役立てられます。</div>
   <a class="concept-button" href="field_design_note.html">現場設計支援ノートを開く</a>
 </div>
 
@@ -812,9 +724,9 @@ in progress.</p>
 <div class="note">
   scipy が無い場合、Flow Buffer 表示・SHC 計算が動作しません。DEMの再投影・リサンプルにはGDALを使用します。
 </div>
-<p><strong>Windows（標準インストーラー）：</strong>通常はscipyが最初から入っています。本当に無い場合は、QGISを閉じてから、QGISインストール先の<code>bin</code>フォルダ（例：<code>C:\Program Files\QGIS 3.44\bin\</code>）でコマンドプロンプトを開き、以下を実行してください：<br>
+<p><strong>Windows（標準インストーラー）：</strong>通常は scipy が含まれています。入っていない場合は QGIS を閉じ、インストール先の <code>bin</code> フォルダ（例：<code>C:\Program Files\QGIS 3.44\bin\</code>）でコマンドプロンプトを開いて実行してください：<br>
    <code>python-qgis-ltr.bat -m pip install --user scipy</code><br>
-   （ファイル名は環境によって<code>python-qgis.bat</code>の場合もあります。パスはお使いのQGISバージョンに合わせてください。）</p>
+   （環境によっては <code>python-qgis.bat</code> を使います。パスはお使いの QGIS バージョンに合わせてください。）</p>
 <p><strong>Linux：</strong>QGISを閉じてから、ターミナルで以下を実行してください：<br>
    <code>sudo apt install python3-scipy</code></p>
 <div class="note">
@@ -825,19 +737,19 @@ in progress.</p>
 </div>
 
 <h3>DEM / DSM/DTM データ</h3>
-<p>プラグインがDEMをメートル単位・正方形セルの解析用データへ自動調整し、その最終格子にDSMを合わせます。適切な平面直角座標系などは維持し、緯度経度・Web Mercatorは地域のUTMへ変換します。入力CRSは正しく設定し、DEMとDSMの高さの基準を揃えてください。元ファイルは保持され、プロジェクトの表示CRSを変更する必要はありません。変換条件は <code>params.json</code> に記録します。</p>
+<p>解析に使う DEM と DSM は、高さの基準を揃え、入力 CRS を正しく設定してください。プラグインが DEM をメートル単位・正方形セルの解析用データに調整し、DSM をその格子に合わせます。適切な平面直角座標系などは維持し、緯度経度・Web Mercator は地域の UTM へ変換します。元ファイルは保持され、プロジェクトの表示 CRS を変える必要はありません。変換条件は <code>params.json</code> に記録します。</p>
 <ul>
-  <li>DEM は汎用データか、地形解析を行う箇所のデータを選択してください。</li>
-  <li>DSM データは、地表データの DEM データ設定と範囲を同じくするデータを選んでください。</li>
-  <li>DSMはリサンプル後の解析用DEMと同じグリッドに合わせます。有効なDSMでは樹冠高から流出・流速係数を自動計算し、欠損部には編集可能な補完係数を使います。読み込み・位置合わせの失敗時は Retry / Continue without DSM / Cancel から選択します。</li>
-  <li>Analysis ConditionsにDSM適用率と補完条件を表示し、実際に使ったDSMのパスと設定を <code>params.json</code> に保存します。記録のない過去の結果はDSM使用状況を「記録なし」と表示します。</li>
+  <li>DEM は、解析したい場所を含むデータを選んでください。広域を覆う汎用データも使えます。</li>
+  <li>DSM は、DEM と同じ範囲を覆うデータを選んでください。</li>
+  <li>DSM がある場所では、解析用 DEM との高さの差から樹冠高を求め、流出・流速係数を自動計算します。欠損部には入力した補完係数を使います。DSM の読み込みや位置合わせに失敗した場合は、Retry / Continue without DSM / Cancel から選んでください。</li>
+  <li>DSM の適用率と補完条件は Analysis Conditions で確認できます。実際に使った DSM のパスと設定は <code>params.json</code> に保存されます。これらの記録がない過去の結果では、DSM 使用状況を「記録なし」と表示します。</li>
 </ul>
 
 <h4>Virtual Shizuoka Features</h4>
 <ul>
-  <li>Virtual Shizuoka data を使う場合は、先に Design Preview を解析したい範囲へズーム・パンしてから、VS LP/Grid DTM または VS LP -&gt; DSM を選択してください。選択時点のプレビュー範囲に合わせてデータを取得します。</li>
-  <li>取得済みの Virtual Shizuoka data の範囲は、取得後にプレビュー上へ常時枠表示されるわけではありません。解析範囲が取得済みの VS LP/Grid DTM の外に出るときは、再取得するかを確認します（下の「解析前の再取得」参照）。VS LP -&gt; DSM も一緒に取り直します。</li>
-  <li>通常のローカル DEM/DSM は一部範囲外でも利用可能な範囲で解析できます。Virtual Shizuoka data は、解析したい範囲を決めてから先に取得しておくと、解析時の再取得が要りません。</li>
+  <li>Virtual Shizuoka データは、選択時の Design Preview の範囲で取得します。先にプレビューを解析したい場所へ移動・拡大縮小してから、VS LP/Grid DTM または VS LP -&gt; DSM を選んでください。</li>
+  <li>取得範囲の枠は、プレビューに常時表示されるものではありません。解析範囲が取得済みの VS LP/Grid DTM をはみ出すと、再取得するかを確認します。再取得時は VS LP -&gt; DSM も取り直します（下の「解析前の再取得」を参照）。</li>
+  <li>ローカルの DEM/DSM は、解析範囲の一部しか覆っていなくても、重なる部分を解析できます。Virtual Shizuoka データは、解析範囲を決めてから取得しておくと、解析時の再取得を避けられます。</li>
   <li>VS LP -&gt; DSM は LAS ファイル（1タイル約 237 MB）を解析出力フォルダ内の <code>vs_lp_ground/</code> に保存します。期間による自動削除はなく、VS LP -&gt; DSM の実行が成功するたびに、その実行で使ったタイルの LAS だけを残して古い LAS を削除します。同じ範囲の再実行はキャッシュ済み LAS を再利用します（再ダウンロードなし）。容量を空けたいときは <code>vs_lp_ground/</code> を手動で削除してください。</li>
   <li>取得した DEM/DSM は <code>analysis_dem/</code> と <code>tiles/</code> に置き、要らなくなったものは自動で削除されます（「データの削除」を参照）。</li>
 </ul>
@@ -850,7 +762,7 @@ in progress.</p>
 <ul>
   <li>DEM / DSM ブラウザには、Design Preview がその国に掛かっているときだけ、<strong>AHN4 DTM / DSM</strong>（オランダ・0.5 m）、<strong>IGN LiDAR HD MNT / MNS</strong>（フランス・0.5 m）、<strong>LINZ DEM</strong>（ニュージーランド・1 m・DEM のみ）が表示されます。</li>
   <li>DEM は現在の Design Preview の範囲で取得します。オランダ・フランスでは、続けて同じ測量の DSM を DEM の範囲で自動取得します。</li>
-  <li>DSM 行は単独で中止・Clear・再取得できます。あとから選んだ DSM も DEM の範囲で取得するため、地図を動かしてもずれません。DEM を Clear すると組の DSM もクリアします。</li>
+  <li>DSM は、DEM と別に取得を中止したり、Clear・再取得したりできます。後から選んだ DSM も DEM の範囲で取得するため、途中で地図を動かしても取得範囲はずれません。DEM を Clear すると、対応する DSM もクリアされます。</li>
   <li>取得したファイルは解析出力フォルダ内の <code>analysis_dem/</code> の <code>netherlands/</code>・<code>france/</code>・<code>new_zealand/</code> に保存します。同じソースで前に取得したファイルが必要な範囲を覆っていれば、ダウンロードせずにそれを使います。取得データは自動で削除されます（「データの削除」を参照）。</li>
   <li>LINZ DEM のタイルは LERC 圧縮です。QGIS に同梱の GDAL が LERC を読めない場合（Flatpak 版など）は、その旨を表示して取得しません。</li>
 </ul>
@@ -860,13 +772,13 @@ in progress.</p>
 </div>
 
 <h4>解析前の再取得</h4>
-<p>自動取得型の DEM（国土地理院・Terrarium・Virtual Shizuoka・長野・オランダ・フランス・ニュージーランド）は、取得済みの DEM で解析します。解析範囲がその外に出るときだけ再取得するかを確認し、<strong>OK</strong> で DEM（DSM がセットされていれば DSM も）を取り直してから解析、<strong>No</strong> で解析を中止します。ローカルの DEM/DSM ファイルは確認なしで重なる部分を解析します。</p>
+<p>自動取得型の DEM（国土地理院・Terrarium・Virtual Shizuoka・長野・オランダ・フランス・ニュージーランド）では、まず取得済みのデータを使います。解析範囲がその外に出る場合は、再取得の確認が表示されます。<strong>OK</strong> を選ぶと DEM と設定済みの DSM を取り直して解析し、<strong>No</strong> を選ぶと解析を中止します。ローカルの DEM/DSM ファイルでは、この確認を出さずに重なる部分を解析します。</p>
 
 <h4>Snap to Last Run（前回の範囲で上書き）</h4>
-<p><strong>Overwrite existing files</strong> にチェックを入れると、上書きする解析が今と同じ DEM ファイル（場所・大きさ・更新時刻が同じ）から作られていて、その解析範囲が今の DEM に収まるときだけ、横に <strong>Snap to Last Run</strong> が出ます。それ以外は出ません。最初はオフです。</p>
-<p>チェックを入れると、その解析の範囲を Design Preview に出し、<strong>Lock Map</strong> を外します。解析は、プレビューに何が映っていても、その範囲で行います。ウィンドウの大きさを変えても範囲は変わりません。プレビューを移動・拡大縮小すると（本体地図に合わせるボタンを含む）チェックが外れ、いつもどおりプレビューの範囲で解析します。もう一度入れると、その解析の範囲に戻ります。</p>
-<p>条件の変わらない結果は、計算し直さずにその解析のものを使います。対象は Slope Stability・Valley Terrain・Flow Estimation（DSM ファイルも同じときだけ）・CS Map・CS Valley です。使い回すのは、プラグインの版と解析の格子が同じ解析からだけです。Hillshade・Elevation Background・Overall Risk は毎回計算し直します。使い回したものは、解析後のメッセージに出ます。Snap to Last Run を使わない上書きでは、すべて計算し直します。</p>
-<p>範囲と DEM の記録は 2.0.4 から行うため、それより前の解析では、一度解析し直すと出るようになります。DEM ファイルを作り直したとき（VS のタイルを取り直したときなど）や、データを別のフォルダ・PC へ移したときも出ません。</p>
+<p><strong>Overwrite existing files</strong> をオンにすると、条件が合う場合に、その横へ <strong>Snap to Last Run</strong> が表示されます。使えるのは、上書き対象の解析と現在の DEM ファイルの場所・サイズ・更新時刻が一致し、その解析範囲が現在の DEM に収まる場合です。初期状態はオフです。</p>
+<p>オンにすると、上書き対象の範囲が Design Preview に表示され、<strong>Lock Map</strong> は解除されます。以後はこの範囲で解析するため、ウィンドウの大きさを変えても解析範囲は変わりません。プレビューを移動・拡大縮小したり、本体地図に合わせるボタンを押したりすると解除され、通常のプレビュー範囲での解析に戻ります。再びオンにすれば、上書き対象の範囲に戻せます。</p>
+<p>同じ範囲で上書きするときは、条件が変わっていない結果を再利用して計算を省きます。対象は Slope Stability・Valley Terrain・Flow Estimation・CS Map・CS Valley で、プラグインの版と解析格子が同じことが条件です。Flow Estimation は DSM ファイルも一致する必要があります。Hillshade・Elevation Background・Overall Risk は毎回計算し直し、再利用した結果は解析後のメッセージで確認できます。Snap to Last Run を使わずに上書きする場合は、すべて計算し直します。</p>
+<p>この機能に必要な範囲と DEM の記録は、2.1.0 以降の解析で保存されます。それより前の結果は、一度解析し直すと対象になります。DEM ファイルを作り直した場合（VS タイルの再取得など）や、データを別のフォルダ・PC へ移した場合は、同じファイルと確認できないため使えません。</p>
 
 <h3>TIF / ZIP の配置</h3>
 <table>
@@ -876,7 +788,7 @@ in progress.</p>
     <td>そのままファイルを選択</td>
   </tr>
   <tr>
-    <td>ZIP 1 枚（TIF 入り）</td>
+    <td>単体 ZIP（TIF 入り）</td>
     <td>ZIP を直接選択</td>
   </tr>
   <tr>
@@ -896,10 +808,10 @@ in progress.</p>
 <h2>パラメータ設定ヒント</h2>
 
 <h3>斜面安定（無限斜面モデル）</h3>
-<p>無限斜面モデルで斜面安定指数（FS）を算出します。<br>
-FS は傾斜角・内部摩擦角・粘着力・土壌深度・飽和率から計算されます。<br>
+<p>無限斜面モデルを使い、斜面の安定性を安全率（FS）で表します。<br>
+FS は、地形の傾斜角と、入力した内部摩擦角・粘着力・土壌深度・飽和率から計算します。<br>
 <strong>FS &lt; 1.0：崩壊危険　/ FS &lt; FS閾値：要注意</strong><br>
-いずれのパラメータも「硬い層までの表土」の性質を入力します。</p>
+土質のパラメータには、「硬い層までの表土」の性質を入力してください。</p>
 
 <table>
   <tr><th>パラメータ</th><th>目安・現場での確認方法</th></tr>
@@ -940,16 +852,16 @@ FS は傾斜角・内部摩擦角・粘着力・土壌深度・飽和率から�
   <tr>
     <td><strong>FS 閾値</strong></td>
     <td>
-      物理量ではなくレビュー時の設定値（既定 1.2）。下の<em>FS 閾値の考え方</em>を参照。
+      要注意とする範囲を決めます（既定 1.2）。調整の目安は、下の<em>FS 閾値の考え方</em>を参照してください。
     </td>
   </tr>
 </table>
 
 <h4>FS 閾値の考え方（design-FS）</h4>
-<p>FS そのものは 4つの現場パラメータ（φ・c'・z・m）から計算される物理量です。FS 閾値は物理量では<strong>なく</strong>、「どこまで危険を拾うか」というレビュー側の保守度で、被害の重大さ・施業の恒久性・不確実性から決めます。現場ごとに動かす数値ではありません（現場条件は 4パラメータ側で表現します）。</p>
+<p>FS は斜面の安定性を表す計算値、FS 閾値は<strong>要注意として拾う範囲を決める設定値</strong>です。現場の土質は 4つのパラメータ（φ・c'・z・m）で表し、閾値は被害の重大さ・施業の恒久性・不確実性に応じて決めます。</p>
 <ul>
-  <li><strong>FS1.0</strong> は斜面の安定性の境界値として、力のつり合いが取れている状態を表します。</li>
-  <li><strong>FS 閾値</strong>：1.0 より上に「要注意」の網をどこまで広げるか。</li>
+  <li><strong>FS1.0</strong>：斜面を滑らせる力と抵抗する力がつり合う境界です。</li>
+  <li><strong>FS 閾値</strong>：1.0 より高くするほど、要注意として拾う範囲が広がります。</li>
 </ul>
 <table>
   <tr><th>FS 閾値</th><th>使う場面（目安）</th></tr>
@@ -961,9 +873,9 @@ FS は傾斜角・内部摩擦角・粘着力・土壌深度・飽和率から�
 
 <h4>この判定の見方</h4>
 <div class="legend-row"><span class="legend-name">Slope Stability (slope)</span><span class="lg" style="background:#6abb84">10°</span><span class="lg" style="background:#c5e69e">13°</span><span class="lg" style="background:#dff1b7">20°</span><span class="lg" style="background:#f8fcd0">41°</span><span class="lg" style="background:#edd9bb">61°</span></div>
-<p>凡例の角度は、解析ごとに土質の設定（φ'・c'・z・m）から計算します。設定を変えると、凡例の角度区分も変わります。上は φ' 33°・c' 2 kPa・z 0.5 m・m 0.5 の例で、この設定では 41° より急な斜面が不安定（FS 1 未満）です。極端な急斜面（約 60° 以上）は、逆に安定側に見えます。この角度は、作業道の傾斜区分とは別のものです（下記）。</p>
+<p>凡例の角度区分は、土質の設定（φ'・c'・z・m）に応じて変わります。上は φ' 33°・c' 2 kPa・z 0.5 m・m 0.5 の例で、41° より急な斜面が不安定（FS 1 未満）と表示されます。ただし、約 60° 以上では計算式の性質により再び安定側に見えます。作業道の傾斜区分との違いは、次の説明を参照してください。</p>
 <div class="note">
-プラグインが見ているのは、作業道を作る前の山林（自然斜面）の安定度です。「要注意」は、その斜面がもともと崩れやすい側にあるという意味で、作業道を作れる・作れない角度ではありません。作設指針の傾斜区分（25°・35°）は、作業道を作ったときの土工量や構造物の要否からみた目安で、見ている対象が異なります。数値を並べて比べないでください。作業道の計画では、盛土に使う土の確保、余った土の処理、根株の処理、排水など、プラグインでは見ない条件も検討します。
+ここで評価するのは、作業道を作る前の自然斜面の安定性です。「要注意」は斜面が崩れやすい側にあることを示し、施工できる角度を示すものではありません。作設指針の傾斜区分（25°・35°）は、施工時の土工量や構造物の要否を考える目安なので、FS から得た角度とは直接比較できません。作業道を計画するときは、盛土用の土の確保、残土・根株の処理、排水も合わせて検討してください。
 </div>
 <p>ここでいう「作設指針」は日本の林業専用道・森林作業道の作設基準を指します。他国・他地域の基準で作業する場合は、それぞれの現地基準に読み替えて同様に比較してください。</p>
 <p><strong>出典資料</strong><br>
@@ -975,15 +887,15 @@ FS は傾斜角・内部摩擦角・粘着力・土壌深度・飽和率から�
 <h3>沢地形（TWI）</h3>
 <p>TWI（地形湿潤指数）= ln(A / tan(β)) で湿潤帯を識別します。<br>
 値が大きいほど水が集まりやすい谷・低地を示します。</p>
+<p>小さな窪地で沢筋が途切れないよう、流向の計算前に DEM の閉じた窪地や平坦部を埋めます。TWI の計算に使う傾斜は、補正前の DEM から求めます。</p>
 
 <table>
   <tr><th>パラメータ</th><th>考え方</th></tr>
   <tr>
     <td><strong>TWI 閾値</strong></td>
     <td>
-      設定値以下を乾燥地形としてフィルタリング。<br>
-      8.0 にすると湿りやすい谷部を中心に抽出。値を上げると乾燥地とみなす箇所が増え、
-      湿潤地が拾えなくなります。
+      設定値以下を乾燥地形として除外します。<br>
+      8.0 では湿りやすい谷部が中心に残ります。値を上げるほど抽出範囲が狭まり、湿潤地を拾いにくくなります。
     </td>
   </tr>
   <tr>
@@ -993,9 +905,8 @@ FS は傾斜角・内部摩擦角・粘着力・土壌深度・飽和率から�
 </table>
 
 <h3>流向方式（Valley/TWI 専用）</h3>
-<p>TWI と沢ゾーンを計算するときの<strong>水の流し方</strong>を3方式から選べます。
-この選択は<strong>沢地形（TWI）のみ</strong>に効き、流量推測は常に D8 です。<br>
-「沢の線のくっきりさ」と「湿り分布の正確さ」のトレードオフになります。</p>
+<p>TWI と沢ゾーンの計算では、<strong>水の流し方</strong>を3方式から選べます。沢筋を線として捉えたいか、湿りやすい地形を面として見たいかに応じて選んでください。適用先は<strong>沢地形（TWI）のみ</strong>で、流量推測は常に D8 を使います。<br>
+下の例で、線の出方と湿り分布の違いを比較できます。</p>
 
 <table class="figure">
   <tr>
@@ -1027,45 +938,26 @@ FS は傾斜角・内部摩擦角・粘着力・土壌深度・飽和率から�
   <tr><td>D∞</td><td>約 5.4</td><td>2.21 ha</td><td>3.1%</td></tr>
   <tr><td>MFD</td><td>約 5.9</td><td>2.87 ha</td><td>4.0%</td></tr>
 </table>
-<p><strong>読み方：</strong>占有率が小さく線が細い方式（D8）＝「危険な筋」を指し示す。
-占有率が大きく面が太い方式（MFD）＝「沢地形そのもの」を面で表す。</p>
-<p>集水のスケールが方式で変わるため、<strong>同じ沢の量にするのに必要な TWI 閾値が方式ごとにズレます</strong>。
-方式を切り替えたら上の <strong>TWI 閾値</strong> を再調整してください（例：D8 で 5.2 → MFD なら 5.9 前後）。</p>
+<p><strong>読み方：</strong>この例では、D8 は水が集中する筋を細い線で、MFD は沢地形の広がりを面で示しています。占有率と線の太さを合わせて見ると、その違いを捉えやすくなります。</p>
+<p>流れの分配方法が変わると、<strong>同程度の沢面積を抽出するための TWI 閾値も変わります</strong>。方式を切り替えたら <strong>TWI 閾値</strong> を調整してください。このサンプルでは、D8 の 5.2 に対して MFD は 5.9 前後が目安です。</p>
 
 <div class="note">
-  上の3枚は<strong>各方式の挙動の違いを示す説明用の描画例</strong>であり、プラグインの成果物ではありません。
-  違いを示すためだけにサンプルDEM（2mリサンプル）で描画したものです。
-  実際の出力（<code>twi.tif</code>・<code>valley_zones.gpkg</code>）は解析を実行して生成されます。
+  上の3枚は、2m にリサンプルしたサンプル DEM による<strong>方式の違いを説明するための描画例</strong>です。プラグインの出力ではありません。実際の結果（<code>twi.tif</code>・<code>valley_zones.gpkg</code>）は、解析を実行して作成します。
 </div>
 
 <h3>流量負荷の推測（時間‐面積法 / Clark 単位図法）</h3>
-<p>時間‐面積法で、水系に沿った水理的な負荷を推定します。各セルの上流域を
-等到達時間帯（isochrone）に分け、設計降雨のハイエトグラフと畳み込んだのち、
-線形貯留を1段通します（<code>R = 0.75 × Tc</code>）。3つの「負荷」レイヤーを出力します。</p>
+<p>水系に沿って、雨水がどこに、どのくらいの速さで集まるかを時間‐面積法で推定します。各セルの上流域を水の到達時間ごとに分け、降雨の時間変化と組み合わせた後、線形貯留で流れを遅らせます（<code>R = 0.75 × Tc</code>）。結果は、次の3つの負荷レイヤーで確認できます。</p>
 <table>
   <tr><th>レイヤー</th><th>意味</th></tr>
   <tr><td><strong>Peak load</strong>&nbsp; Qp [m³/s]</td>
-      <td>最大瞬間流量＝急性の負荷。急でコンパクトな集水域が同期して集中する所で高い。
-      横断構造物・暗渠の容量、洗掘対策、影響を受ける帯の幅を詳しく検討すべき位置の目安に。</td></tr>
+      <td>最大瞬間流量を表します。急でコンパクトな集水域から水が同時に集中する場所ほど高くなり、横断構造物・暗渠の容量、洗掘対策、影響範囲の幅を詳しく検討する位置の目安になります。</td></tr>
   <tr><td><strong>Mean load</strong>&nbsp; Qm [m³/s]</td>
-      <td>イベント総体積を応答時間（<code>継続時間 + Tc</code>）で割った、持続的な負荷。
-      Tc が大きい所ほど抑制される。<code>Peak ÷ Mean</code> がフラッシュ性の指標。</td></tr>
+      <td>降雨による流出の総体積を応答時間（<code>継続時間 + Tc</code>）で割り、持続的な負荷を表します。Tc が大きい場所ほど低くなります。<code>Peak ÷ Mean</code> から、流量が一時的に集中する度合いを読み取れます。</td></tr>
   <tr><td><strong>Time load</strong>&nbsp; Tc [h]</td>
-      <td>流達時間＝上流域がどれだけ速く応答するか。斜面・源頭でほぼ 0、
-      流域の出口に向かって最大。</td></tr>
+      <td>上流域から水が到達するまでの時間です。斜面や源頭ではほぼ 0 で、流域の出口に向かうほど長くなります。</td></tr>
 </table>
-<p><strong>なぜ D8 で、窪地を埋めないのか：</strong>上の「流向方式」で D8 を
-「水が集まる危険筋の特定」に向くとしたのと同じ考え方で、流量負荷は常に D8 で計算します。
-0.5 m 程度の細かいレーザー DEM では谷の形が細かく写るため、MFD のように水を広く分けて流すと、
-流れが谷と同化して沢地形と重ねる意味がなくなります。
-また、一般的な水文解析では流向を決める前に DEM の窪地を埋めますが、FOL ではあえて埋めていません。
-微地形の窪みで流れが途切れ、集水が狭い範囲で区切られることで、沢地形と重ねたときに
-「どの沢に雨が集まっているか」が読み取りやすくなります。
-土にしみ込む水は考慮していないため、見た目は水の流れそのものではありませんが、
-沢地形と合わせて読むことで有効な指標になります。</p>
-<p>流量負荷は、同じ解析の中で場所ごとの集まり方を比べるための指標です。
-窪地や平らな所の現れ方は、DEM の解像度だけでなく作り方（標高の記録の刻み、補間の方法など）によっても
-変わるため、別のデータで解析した結果どうしの値を比べることには向きません。</p>
+<p><strong>なぜ D8 で、窪地を埋めないのか：</strong>流量負荷では、水が集中する筋を沢地形に重ねて読むため、常に D8 を使います。0.5 m 程度の細かなレーザー DEM では、MFD のように流れを広く分配すると沢地形との区別がつきにくくなります。また、窪地を埋めずに計算すると微地形の窪みで流れが途切れ、集水が短い区間に分かれるため、どの沢に雨が集まるかを読み取りやすくなります。土への浸透は扱わないので、実際の水の流れを再現したものではなく、沢地形と合わせて読む指標として使ってください。</p>
+<p>場所ごとの水の集まり方は、同じ解析の中で比較してください。窪地や平坦部の現れ方は、DEM の解像度に加え、標高の記録間隔や補間方法にも左右されるため、異なるデータで解析した値どうしの比較には向きません。</p>
 <p>これは計画のための指針であり、厳密な水理解ではありません。線形・時間不変系、
 地表流主体の小〜中流域（目安 数 km² 以下）、単一の三角形設計降雨、D8 単一流向を仮定します。
 参考：Clark (1945)；Chow, Maidment &amp; Mays『Applied Hydrology』(1988)；
@@ -1075,12 +967,7 @@ USDA NRCS National Engineering Handbook, Part 630。</p>
   <tr><th>パラメータ</th><th>考え方</th></tr>
   <tr>
     <td><strong>i_peak（最大降雨強度）</strong></td>
-    <td>設計降雨のピーク強度 [mm/h]。平均強度（<code>総雨量 ÷ 継続時間</code>）以上が必須。
-    設計降雨は総量を継続時間内に収める三角形のため、平均強度の2倍に満たない値は
-    平均強度の2倍のピークとして計算します（例：100 mm・3 h では、50 mm/h を入れても
-    66.7 mm/h で計算します）。
-    3つの雨量欄は互いの受付範囲を動的に制限し、矛盾する組み合わせは入力できません
-    （制約で丸められた欄は背景が点滅）。</td>
+    <td>設計降雨のピーク強度 [mm/h] を入力します。入力できる下限は平均強度（<code>総雨量 ÷ 継続時間</code>）です。ただし、計算には総雨量を継続時間内に収める三角形の降雨を使うため、平均強度の2倍未満を入力すると、2倍の値で計算します（例：100 mm・3 h で 50 mm/h を入力した場合は 66.7 mm/h）。3つの雨量欄は互いに入力範囲を制限し、矛盾する組み合わせを防ぎます。制約によって値が調整された欄は、背景が点滅します。</td>
   </tr>
   <tr>
     <td><strong>総降水量</strong></td>
@@ -1145,28 +1032,16 @@ USDA NRCS National Engineering Handbook, Part 630。</p>
 <p>この角度は作業道の傾斜区分とは別のものです（パラメータ設定ヒントの<em>この判定の見方</em>）。</p>
 
 <h3>沢地形</h3>
-<p>DEM から集水地形・沢筋を抽出したベクターデータ。
-路網や作業道計画での水系との干渉確認に使用。</p>
+<p>DEM から抽出した集水地形・沢筋をベクターで表示します。計画中の路網や作業道を重ね、水系と交わる場所を確認できます。</p>
 
 <h3>湿潤地形</h3>
-<p>地形湿潤指数（TWI）ラスタ。値が高いほど水が集まりやすく排水不良・
-地盤軟弱・ぬかるみリスクが高い。</p>
+<p>地形湿潤指数（TWI）をラスタで表示します。値が高い場所を手がかりに、排水不良や地盤の軟弱さ、ぬかるみが懸念される箇所を確認します。</p>
 
 <h3>流量負荷の推測</h3>
-<p>時間‐面積法（Clark 単位図法）で、水系に沿った水理的な負荷を推計。
-<strong>Peak load</strong>（急性）・<strong>Mean load</strong>（持続）・<strong>Time load</strong>
-（Tc、応答の速さ）の3レイヤーを出力。Peak と Mean は雨の尖りに加えて地形の集中性で差が出ます。
-DSM 設定時は樹冠高（DSM − DEM）から流出係数・流速係数を地点ごとに可変。
-樹冠高 3 m 以下は裸地（流出係数 0.55・流速係数 0.60）、10 m 以上は林地（0.15・0.30）とし、
-その間は高さに応じて直線で変えます（6.5 m なら 0.35・0.45）。DSM の無いセルは入力した係数を使います。
-樹冠高は地面の状態を表さないため、木の下の道や踏み固められた所は林地として、伐採跡は裸地として扱われます。</p>
+<p>時間‐面積法（Clark 単位図法）による結果を、<strong>Peak load</strong>（瞬間的な集中）・<strong>Mean load</strong>（持続的な負荷）・<strong>Time load</strong>（Tc、応答の速さ）で表示します。Peak と Mean の差には、降雨の集中度と地形の集水性が表れます。DSM を設定すると、樹冠高（DSM − DEM）から地点ごとの流出係数・流速係数を求めます。樹冠高 3 m 以下は裸地（流出係数 0.55・流速係数 0.60）、10 m 以上は林地（0.15・0.30）とし、その間は直線的に変化させます（6.5 m なら 0.35・0.45）。DSM の欠損部には入力した係数を使います。ただし樹冠高では地表の状態までは区別できず、木の下の道や踏み固められた場所も林地、伐採跡は裸地として扱われます。</p>
 
 <h3>解析レイヤー表示（Filter / Buffer）</h3>
-<p>Analysis パネルで Flow ボタンを押すと Peak load → Mean load → Time load と切替わります。
-<strong>Filter</strong>（Off / Low / Mid）は低値を透過させて水系の骨格を抽出 — Peak と Mean は
-フィルタ設定を共有し、Time load は独立。<strong>Buffer</strong> は流線まわりの滲みで、Peak と Mean は
-設定を共有し、Time load は独立したBuffer設定を持ちます。解析番号のRunでは一時表示レイヤーですが、
-Named Exportでは解析ファイルと同じ場所にGeoTIFFとして保存し、命名レイヤーの表示状態に追従します。</p>
+<p>Analysis パネルの Flow ボタンを押すたびに、Peak load → Mean load → Time load の順に切り替わります。<strong>Filter</strong>（Off / Low / Mid）で低い値を透過すると、水系の骨格を見やすくできます。<strong>Buffer</strong> は流線の周りに滲みを加えます。どちらの設定も Peak と Mean で共有し、Time load は独立して調整できます。解析番号の Buffer は一時表示で、プラグインを閉じるとグループから外れます。Named Export では解析ファイルと同じ場所に GeoTIFF として保存され、対応するレイヤーの表示・非表示に連動します。</p>
 
 <h3>総合リスク（Overall Risk / High Risk）</h3>
 <div class="legend-row"><span class="legend-name">Overall Risk</span><span class="lg" style="background:#80ce80">0</span><span class="lg" style="background:#bbe5a1">1</span><span class="lg" style="background:#ffe859">2</span><span class="lg" style="background:#ffae59">3</span><span class="lg" style="background:#f2806d">4</span><span class="lg" style="background:#d5596d">5</span><span class="lg" style="background:#a15994">6</span><span class="lg-gap"></span><span class="legend-name">High Risk</span><span class="lg" style="background:#e99797">&nbsp;</span></div>
@@ -1176,7 +1051,7 @@ Named Exportでは解析ファイルと同じ場所にGeoTIFFとして保存し�
 <p>解析・DEM/DSM の取得・WebODM Importer 向け書き出しはバックグラウンドで行い、QGIS の操作を止めません。解析中は <strong>Run Analysis</strong> ボタンが進捗バー（%）になり、その下に現在の段階と残り時間の目安を表示します（目安は前回の解析の速さから計算）。<strong>Stop</strong> で解析を、DEM / DSM 行の <strong>Cancel</strong> で取得を中止できます。プロジェクトを切り替えた場合やプラグインウィンドウを閉じた場合も、実行中の処理を中止して途中のファイルを削除します。</p>
 
 <h3>CS Map Products</h3>
-<p><strong>Terrain Data &gt; CS Map Products</strong> で <strong>CS Map</strong>・<strong>CS Valley</strong> にチェックすると、<strong>Run Analysis</strong> のときに解析と同じDEMから作ります。解析番号のフォルダ（<code>cs_map.tif</code>、<code>cs_valley.tif</code>）に入り、解析と一緒に削除・移動・書き出しされます。CS Valley はCS Mapの谷だけを残し、ほかを薄くしたもので、別のベースレイヤーの上に重ねて使います。QGISのレイヤーやメイン地図には追加せず、選んでいる解析のものを <strong>Layer Settings &gt; Tile Layer / Background Layer</strong> の選択肢に出して、プレビューでだけ描きます。解析を切り替えると、その解析のものに入れ替わります。<strong>Set As Layer</strong> をオンにすると解析の後に <strong>Tile Layer</strong> に設定します（両方作ったときは <strong>Prefer CS Valley</strong> で CS Valley を選びます）。<strong>Export to Project</strong> では、メイン地図を隠さないよう、命名グループの一番下にチェックを外して加えます。5m以上の粗いDEMでは使えません。以前の版が <code>cs_map</code> フォルダに書き出したファイルはそのまま残ります。</p>
+<p><strong>Terrain Data &gt; CS Map Products</strong> で <strong>CS Map</strong>・<strong>CS Valley</strong> を選ぶと、<strong>Run Analysis</strong> の実行時に、解析と同じ DEM から作成します。CS Valley は谷を残してほかの部分を薄くした図で、別のベースレイヤーに重ねて使えます。作成した図は解析番号のフォルダ（<code>cs_map.tif</code>、<code>cs_valley.tif</code>）に保存され、解析と一緒に削除・移動・書き出しされます。プレビューで使うには、<strong>Layer Settings &gt; Tile Layer / Background Layer</strong> で選んでください。レイヤーパネルでは、その解析の <code>Run &lt;番号&gt;</code> 内にある <strong>CS</strong> グループに入り、プレビューに表示中の図にチェックが付きます。解析を切り替えると、選択肢もその解析の図に切り替わります。<strong>Set As Layer</strong> をオンにしておくと、解析後に <strong>Tile Layer</strong> へ自動設定します。表示のオン・オフは変わりません。両方の図を作る場合は、<strong>Prefer CS Valley</strong> で CS Valley を優先できます。<strong>Export to Project</strong> では、メイン地図を隠さないよう、命名グループ最下部の <strong>CS</strong> に非表示で追加します。5m 以上の粗い DEM は対象外です。旧版が <code>cs_map</code> フォルダに出力したファイルは、そのまま残ります。</p>
 <div class="note">
   <strong>入力データについて:</strong> CS系表現図は DEM に実在する微地形しか描けず、LiDAR 級の地表面を前提とします。写真測量由来の DTM（WebODM／ドローン空撮など）は地表面精度が低く、特に林冠下では疎な地表点の間を補間しているだけなので、CS図に出る細かい構造は実地形ではなく補間アーティファクトのことがあります。LiDAR、または開放地・落葉期・十分に管理された撮影を優先し、林内の写真測量結果は参考程度に扱ってください。
 </div>
@@ -1191,22 +1066,26 @@ Named Exportでは解析ファイルと同じ場所にGeoTIFFとして保存し�
   CS立体図は長野県林業総合センターが考案した地形表現図法です。図法自体はオープンと説明されていますが、出力した地図の利用条件は入力DEMのライセンス・出典表示条件にも従います。CS ValleyはCS立体図の配色の考えを流用しています。
 </div>
 
+<h3>解析番号のグループ（レイヤーパネル）</h3>
+<p><strong>Analysis Layer Display</strong> で解析番号を選ぶと、すべての結果がレイヤーパネルの <code>Run &lt;番号&gt;</code> グループに非表示で追加されます。プラグインの表示ボタンを押すと、対応するレイヤーのチェックが切り替わります。レイヤーパネル側で変えた表示・不透明度・順番は、プラグインの設定には反映されません。</p>
+<ul>
+  <li><strong>Flow Estimation</strong> には Peak load・Mean load・Time load が、<strong>Overall Risk</strong> には Overall Risk Index・High Risk Areas が入ります。どちらもグループ内で表示できるのは1つです。<strong>CS</strong> の CS Map・CS Valley は同時に表示できます。プラグインでレイヤーを表示すると、それを含む上位グループにもチェックが入ります。</li>
+  <li>Flow Buffer はプラグインを開いている間だけ作り、閉じるとグループから外します。残したいときは <strong>Export to Project</strong> を使ってください。</li>
+  <li>プラグインを閉じた後もグループは残り、メイン地図で結果を切り替えられます。窓がほかの窓の後ろに隠れたとき、最小化したとき、閉じたときには、レイヤーパネルのグループと内部の Flow Estimation・Overall Risk・CS が展開されます。</li>
+  <li><strong>Close Run</strong>（<strong>Export to Project</strong> の左）は、グループをプロジェクトから外し、選択欄を <strong>Select Run</strong> に戻します。解析のファイルは残るので、選び直せばまた表示できます。</li>
+  <li>このグループが残っている状態でプラグインやプロジェクトを開くと、解析を再び開くか確認されます。<strong>Open</strong> は前回のプラグインの表示状態を復元し、<strong>Start a new analysis</strong> はグループを外します。どちらを選んでも解析ファイルは残ります。</li>
+  <li>上書きの解析を始めると、前の結果を外している間、<strong>Clearing the previous run…</strong> の後ろに動くブロックを出します。</li>
+</ul>
+<p>Named Export も同じ構成です。</p>
+
 <h3>Named Exports</h3>
-<p>実行中の解析番号を選び、<strong>Analysis Layer Display</strong> の1行目（解析番号の選択欄の隣）にある
-<strong>Export to Project</strong> を押して、重複しない名前を入力します。FOLはそのRunを解析番号の一覧から
-<strong>Named Exports</strong> へ移し、そのRunにある解析表示用レイヤーを同じ名前の永続グループとして
-QGISへ追加します。現在の表示状態、不透明度、Filter、Flow Bufferが初期表示として引き継がれます。
-QGISスタイルは隣接する<code>.qml</code>へ保存し、有効なFlow Bufferは実体のあるGeoTIFFとして保存します。
-積み順は解析表示と同じです。解析で作ったCS Map・CS Valleyは、メイン地図を隠さないよう、グループの一番下にチェックを外して加えます。フォルダには解析のDEM（<code>elev_relief.tif</code>、Elevation Backgroundとして表示）も入るので、
-元の解析やDEMキャッシュを削除してもNamed Exportはそろったまま使え、フォルダを別のプロジェクトや別のPCへ移せます。</p>
-<p>レイヤーパネルに存在するNamed Exportを選ぶと、FOLは一時的な<code>Run &lt;名前&gt;</code>の複製を作らず、
-その実レイヤーへ直接接続します。FOLで変更した表示、不透明度、Filter、Flow Bufferは命名レイヤーへ
-適用され、保持されます。再度書き出す必要はありません。Named Export は常に自分の表示の設定を使います。解析番号の設定を引き継がず、解析番号に戻ると、Named Export を選ぶ前の解析番号の設定に戻ります。</p>
+<p>解析結果を名前付きで保存するには、解析番号を選び、<strong>Analysis Layer Display</strong> の1行目、選択欄の隣にある <strong>Export to Project</strong> を押して、重複しない名前を入力します。結果は解析番号の一覧から <strong>Named Exports</strong> へ移り、QGIS に同名の永続グループとして追加されます。表示状態・不透明度・Filter・Flow Buffer とレイヤーの積み順を引き継ぎ、スタイルは隣接する <code>.qml</code>、有効な Flow Buffer は GeoTIFF に保存します。CS Map・CS Valley は、メイン地図を隠さないよう、グループ最下部の <strong>CS</strong> に非表示で追加します。解析の DEM（<code>elev_relief.tif</code>、Elevation Background として表示）も含むため、元の解析や DEM キャッシュを削除しても使えます。フォルダを別のプロジェクトや PC へ移すこともできます。</p>
+<p>レイヤーパネルにある Named Export を選ぶと、FOL はそのレイヤーを直接操作します。一時的な <code>Run &lt;名前&gt;</code> の複製は作りません。FOL で変えた表示・不透明度・Filter・Flow Buffer はそのまま保存されるため、再度書き出す必要はありません。表示設定は Named Export ごとに保持され、解析番号との切り替えで混ざりません。解析番号に戻すと、Named Export を選ぶ前の設定に戻ります。</p>
 <div class="note">
-  命名グループをレイヤーパネルから削除した後、その名前を再び選ぶと <strong>Load it permanently into Layers?</strong> と確認します。<strong>Yes</strong> の場合だけ保存済みレイヤーとスタイルを再読み込みし、<strong>No</strong> の場合は現在の選択と表示を変えません。以前の版で書き出したグループ（<code>Forestry Operations Lite - &lt;解析番号&gt;</code> で、解析番号のフォルダを参照しているもの）は、そのまま使えます。その解析番号を Export to Project で書き出すと、以前のグループはプロジェクトから外し、名前を付けたグループに置き換えます。そのあと保存せずにプロジェクトを閉じた場合は、次にプラグインの窓を開いたときに Named Export へ付け直し、お知らせを出します。新しい場所を残すため、プロジェクトを保存してください。内部保存先は <code>archive/&lt;名前&gt;/</code> で、ユーザー向けの名称は <strong>Named Exports</strong> です。
+  レイヤーパネルから削除した Named Export を再び選ぶと、<strong>Load it permanently into Layers?</strong> と確認されます。<strong>Yes</strong> で保存済みレイヤーとスタイルを読み込み、<strong>No</strong> では現在の選択と表示を保ちます。旧版の <code>Forestry Operations Lite - &lt;解析番号&gt;</code> グループは、解析番号のフォルダを参照したまま使えます。その解析を Export to Project で書き出すと、新しい命名グループに置き換わります。この後はプロジェクトを保存してください。保存せずに閉じた場合は、次にプラグインを開いたときに参照先を Named Export へ付け直し、通知します。<strong>Named Exports</strong> の保存先は <code>archive/&lt;名前&gt;/</code> です。
 </div>
 <div class="note">
-  QGIS 3 用の旧版 FOL（0.x）で作った解析番号と Named Export には、Hillshade と Elevation Background がありません。解析番号でこの2つを表示するとき、または Named Export を選んだときに、解析のDEMから解析と同じグリッドでバックグラウンドで作り、命名グループにはプラグインの配色で加えます。Named Export は自分の <code>elev_relief.tif</code> を使います。DEM を持つ前に書き出した Named Export は、解析の記録にある DEM を使い、そのファイルが見つからないときは2つのレイヤーを作れないことを知らせます。
+  QGIS 3 用の旧版 FOL（0.x）の結果には、Hillshade と Elevation Background がありません。解析番号でこれらを表示したとき、または Named Export を選んだときに、解析 DEM から同じ格子でバックグラウンド作成します。命名グループにはプラグインの配色で追加します。Named Export では自身の <code>elev_relief.tif</code> を使い、DEM を含まない旧形式では解析記録の DEM を使います。そのファイルも見つからない場合は、作成できないことを通知します。
 </div>
 <div class="note">
   <strong>Named Export の名前を変えるとき</strong> レイヤーパネルからそのグループを一旦削除し、プロジェクトを保存して QGIS を閉じます。QGIS を閉じている間に <code>archive/&lt;名前&gt;/</code> のフォルダ名を変えます。プロジェクトを開き、解析番号の選択欄で新しい名前を選んで、<strong>Load it permanently into Layers?</strong> に <strong>Yes</strong> と答えると読み直せます。グループ名にはフォルダ名が使われます。
@@ -1221,7 +1100,7 @@ QGISスタイルは隣接する<code>.qml</code>へ保存し、有効なFlow Buf
 
 <ul>
   <li><strong>使用条件:</strong> <code>webodm_importer</code> がインストールされていて、DEM ソースが VS LP/Grid（静岡）・AHN4 DTM（オランダ）・IGN LiDAR HD MNT（フランス）・LINZ DEM（ニュージーランド）のいずれかであること。DSM はどのソースでも任意で、DSM Data がセットされていれば含めます。</li>
-  <li><strong>Export</strong> は条件が揃うと押せるようになり、書き出したZIPが有効な間はグレーになります（プロジェクトを開き直した後も同じ）。取得できなかったオルソのタイルがあるときは、やり直せるように押せるままです。同じ DTM・DSM のZIPがすでにあるとき（同じ範囲を取り直した後など）は、Export を押すと、新しく作らずにそのZIPを使うか確認します。<strong>Open in WODMI</strong> はZIPを書き出すと押せるようになり、DTM・DSM が変わる（選び直し・Clear・取り直し）か、ZIPが削除されるまで押せるままです。<strong>Cancel</strong> で書き出しを中止します。</li>
+  <li><strong>Export</strong> は条件が揃うと押せます。書き出し後は ZIP が有効な間グレーになり、プロジェクトを開き直してもその状態を保ちます。ただし、オルソの一部を取得できなかった場合は、再実行できるよう有効のままです。同じ範囲の再取得などで同じ DTM・DSM の ZIP がすでにある場合は、それを再利用するか確認します。書き出した ZIP は <strong>Open in WODMI</strong> で開けます。このボタンは、DTM・DSM の選び直し・Clear・再取得、または ZIP の削除で無効になります。書き出しの途中で止めるには <strong>Cancel</strong> を押してください。</li>
 </ul>
 
 <table>
@@ -1251,8 +1130,7 @@ WebODM の DTM/DSM アセットを Forestry Operations Lite の DEM/DSM ブラ�
       <strong>WebODM Importer DTM/DSM</strong> セクションが表示されます。</li>
   <li>DEM ブラウザでは <code>odm_dem/dtm.tif</code>、DSM ブラウザでは
       <code>odm_dem/dsm.tif</code> を候補にします。</li>
-  <li>Forestry Operations Lite から書き出したZIPを <code>webodm_importer</code> で読み戻した
-      データは意図的に除外します。FOL由来の往復出力は入力候補として表示しません。</li>
+  <li>Forestry Operations Lite から書き出し、<code>webodm_importer</code> で読み戻したデータは、入力候補に表示しません。</li>
 </ul>
 </div>
 
@@ -1260,17 +1138,15 @@ WebODM の DTM/DSM アセットを Forestry Operations Lite の DEM/DSM ブラ�
 <div class="sec">
 <h2>解析の論理・限界・考え方</h2>
 
-<p>Forestry Operations Lite は、どれか一つのレイヤーを答えとはしません。複数の指標を同じ地形上に置き、
-その重なり、離れ方、位置を、施業を計画する前に検討するためのものです。値は選択したデータと設定から
-一貫した方法で計算されますが、そのデータと想定条件が表す範囲の指標であることは変わりません。</p>
+<p>Forestry Operations Lite は、複数の指標を同じ地形に重ね、施業前に確認すべき場所を探すためのツールです。指標が重なる場所だけでなく、離れて現れる場所にも注目してください。各値は選択したデータと設定に基づくため、その条件と合わせて読み取ります。</p>
 
 <h3>現在の解析を組み立てる論理</h3>
 <ul>
-  <li><strong>共通地形:</strong> DEMから標高、傾斜、地形形状、流向、上流集水量を求め、すべての解析に共通する空間的な土台とします。</li>
-  <li><strong>Slope Stability:</strong> 地形の傾斜と、設定した内部摩擦角、粘着力、土壌深度、飽和率から無限斜面式でFSを計算します。同じ設定を解析範囲へ一つの検討条件として適用し、FS閾値で要注意箇所をどこまで拾うかを決めます。</li>
-  <li><strong>Valley Terrain / TWI:</strong> 地形の集水性と傾斜を組み合わせて湿潤地形の指標を作ります。D8、D∞、MFDは上流からの寄与を異なる方法で分配し、TWI閾値と最小集水面積で検討対象を抽出します。</li>
-  <li><strong>Flow Load:</strong> 設計降雨、D8による流達時間、時間‐面積法とClark系の線形貯留を組み合わせます。Peak、Mean、Time loadは、設定したシナリオでどこに速く集中するか、持続するか、応答が遅いかを示します。DSMが利用できる場合は有効セルの樹冠高から流出係数・流速係数を変化させ、欠損部には編集可能な補完値を使います。これは簡略化した数値的な流出シナリオであり、HEC-HMSの実装でも、観測ハイドログラフでもありません。</li>
-  <li><strong>Overall Risk Index:</strong> FS、TWI、Peak loadの点数を加算し、複数の指標が重なる場所を示します。合計値は検討の優先度であり、崩壊確率でも、各指標間の因果関係を証明するものでもありません。</li>
+  <li><strong>共通地形:</strong> DEM から求めた標高・傾斜・地形形状・流向・上流集水量を、各解析の共通の土台にします。</li>
+  <li><strong>Slope Stability:</strong> 傾斜と土質の設定から無限斜面式で FS を求め、FS 閾値を下回る箇所を抽出します。内部摩擦角・粘着力・土壌深度・飽和率は、解析範囲全体に同じ条件を適用します。</li>
+  <li><strong>Valley Terrain / TWI:</strong> 集水性と傾斜から湿潤地形を捉えます。閉じた窪地や平坦部を埋めた DEM に D8・D∞・MFD のいずれかで水を流し、TWI 閾値と最小集水面積で対象を絞ります。</li>
+  <li><strong>Flow Load:</strong> 設計降雨と D8 の流達時間を、時間‐面積法と Clark 系の線形貯留で組み合わせます。Peak・Mean・Time load を読むことで、水が速く集中する場所、負荷が持続する場所、応答が遅い場所を比較できます。DSM があるセルでは樹冠高に応じた流出・流速係数を使い、欠損部には入力した補完値を使います。簡略化した流出シナリオであり、HEC-HMS の実装や観測ハイドログラフではありません。</li>
+  <li><strong>Overall Risk Index:</strong> FS・TWI・Peak load の点数を加算し、指標が重なる場所の検討優先度を示します。合計値は崩壊確率や、指標間の因果関係を表すものではありません。</li>
 </ul>
 
 <h3>見失ってはいけない限界</h3>
@@ -1282,12 +1158,12 @@ WebODM の DTM/DSM アセットを Forestry Operations Lite の DEM/DSM ブラ�
 </ul>
 
 <h3>なぜ指標として扱うのか</h3>
-<p>「指標」と呼ぶことは解析の否定ではありません。より正確な地形データ、より適切な設定、より良い計算方法により、解析は現実へ近づきます。その改善は続けられますが、データと計算が現場そのものになることはありません。規模が大きいモデルや公的機関が公開するモデルも同じで、構成要素が多いことは異なる、より詳細な近似を可能にしますが、それだけで真実になるわけではありません。</p>
+<p>解析結果を「指標」として扱うのは、データと想定条件の範囲で現場を表しているためです。地形データ・設定・計算方法を改善すれば実際の状況に近づけられますが、現場のすべてを再現できるわけではありません。これは規模の大きいモデルや公的機関のモデルでも同じで、詳しさだけで結果の確かさは決まりません。</p>
 
-<p>したがって現場確認は、地図が正しいかを認定するだけの作業ではありません。地図が見るべき場所を示し、現場がデータにない事情を与え、その両方から作業者が計画を更新します。Slope Stability、Valley Terrain、Flow Load、背景地形、既存路網を重ね、路線、伐採・集材、排水、横断箇所、残す場所・守る場所を考えるために使います。</p>
+<p>地図で確認すべき場所を絞り、現場で得た情報を加えて計画を見直します。Slope Stability・Valley Terrain・Flow Load を背景地形や既存路網に重ね、路線、伐採・集材、排水、横断箇所、残す場所・守る場所の検討に使ってください。</p>
 
 <div class="important-note">
-  FOLは、施業が可能か不可能かを決定しません。その場所で何が起きているか、施業によって何が変わり得るか、判断の前に何を確かめるかを考えるための共通の出発点を作ります。最終的な読み取りと判断は、森林を知り、そこで仕事をする人に残されます。
+  FOL は、施業の可否を判断する前に、その場所の状況、施業による変化、現場で確かめることを整理するための道具です。最終的な読み取りと判断は、森林を知り、そこで仕事をする人が行います。
 </div>
 </div>
 
@@ -1300,9 +1176,9 @@ WebODM の DTM/DSM アセットを Forestry Operations Lite の DEM/DSM ブラ�
 でこのフォルダを開けます（プロジェクトを保存すると押せます）。</p>
 
 <h3>最後に成功した解析の復元</h3>
-<p>保存したプロジェクトを開くと、最後に成功した解析の DEM・DSM と解析設定を復元します。Clear・終了・失敗・中止では記録を上書きしません。記録はこの機能を導入した後の最初の解析成功時に作られます。ファイルがない場合は未設定とし、自動では取得しません。</p>
-<p>Data Area は DEM 設定済みのときだけ使えます。青・緑は設定中の DEM・DSM の範囲です。Clear で範囲表示を消し、DEM を Clear した場合は再設定するまで Data Area と解析を無効にします。</p>
-<p><code>last_analysis/</code> にプロジェクトごとの設定を記録します。最後に成功した解析の DEM・DSM と VS の LAS 参照先は、解析フォルダを削除しても復元用に保持します。別 PC へ移す場合はプロジェクトとデータフォルダをまとめてコピーしてください。</p>
+<p>保存済みのプロジェクトを開くと、最後に成功した解析の DEM・DSM と設定が復元されます。記録は、この機能を導入して最初に解析が成功したときから残り、Clear・終了・失敗・中止では書き換えられません。参照先のファイルがない場合は未設定となり、自動取得は行いません。</p>
+<p>DEM を設定すると Data Area が使えるようになります。Data Area では、設定中の DEM の範囲を青、DSM の範囲を緑で確認できます。Clear すると対応する範囲表示が消えます。DEM を Clear した場合は、再設定するまで Data Area と解析も使えなくなります。</p>
+<p>復元用の設定は、プロジェクトごとに <code>last_analysis/</code> へ保存されます。最後に成功した解析の DEM・DSM と VS の LAS 参照先は、解析フォルダを削除しても保持されます。別の PC へ移すときは、プロジェクトとデータフォルダをまとめてコピーしてください。</p>
 <h3>フォルダと削除されるとき</h3>
 <table>
   <tr><th></th><th>フォルダ</th><th>中身</th><th></th></tr>
@@ -1313,7 +1189,7 @@ WebODM の DTM/DSM アセットを Forestry Operations Lite の DEM/DSM ブラ�
       <td>解析に使う結合した DEM・DSM。VS・長野の DEM は、同じ元タイル・重ね順でファイルが変更されずに残っていれば再利用します。</td>
       <td>（A）解析データと最後の成功時の設定のどちらからも使われなくなると削除されます。</td></tr>
   <tr><td>C</td><td><code>tiles/</code></td>
-      <td>一時的に保存している取得したDEM等</td>
+      <td>取得して一時保存している DEM など</td>
       <td>取得するたびに、前回の取得分より古いものが削除されます。</td></tr>
   <tr><td>D</td><td><code>vs_lp_ground/</code></td>
       <td>VIRTUAL SHIZUOKA の LAS と、変換し出力した DSM タイル</td>

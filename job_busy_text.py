@@ -41,6 +41,16 @@ class BusyText(QObject):
     def stop(self):
         self._timer.stop()
 
+    def advance(self):
+        """1コマ進めて、その場で描き直す。
+
+        画面の処理を止めて続けて動く処理（タイマーが回らない）の区切りで呼ぶ。
+        """
+        self._step += 1
+        self._render()
+        for label in self._labels:
+            label.repaint()
+
     def _tick(self):
         if not self._busy:
             return

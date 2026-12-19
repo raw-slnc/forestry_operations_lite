@@ -283,6 +283,47 @@ class OverwriteCleanupTests(unittest.TestCase):
     run_analysis = SnapLastRunTests.run_analysis
     latest = SnapLastRunTests.latest
 
+    def test_clearing_the_previous_run_shows_moving_blocks(self):
+        from forestry_operations_lite.job_busy_text import BusyText
+        self.run_analysis()
+        shown = []
+        real_advance = BusyText.advance
+
+        def advance(busy):
+            real_advance(busy)
+            shown.append(self.w.lblAnalysisStatus.text())
+
+        real_rename = os.rename
+        calls = {"n": 0}
+
+        def flaky_rename(src, dst):
+            if ".trash_" in str(dst) and calls["n"] < 2:
+                calls["n"] += 1
+                raise PermissionError(13, "in use (test)")
+            return real_rename(src, dst)
+
+        self.w.chkOverwrite.setChecked(True)
+        with mock.patch.object(BusyText, "advance", advance), \
+                mock.patch("os.rename", side_effect=flaky_rename):
+            self.run_analysis()
+        self.assertGreaterEqual(len(shown), 6)
+        self.assertTrue(all(t.startswith("Clearing the previous run… ") for t in shown))
+        # the blocks move on at each step, also while the rename is tried again
+        self.assertEqual(len(set(shown[:8])), len(shown[:8]))
+        self.assertTrue(all("■" in t or "□" in t for t in shown))
+        # once the calculation runs, the text is the analysis's own again
+        self.assertNotIn("Clearing", self.w.lblAnalysisStatus.text())
+
+    def test_the_run_group_is_removed_in_one_go(self):
+        from qgis.core import QgsProject
+        self.run_analysis()
+        self.assertGreater(len(self.w._terrain_layer_group.findLayers()), 3)
+        removed = []
+        QgsProject.instance().layersRemoved.connect(removed.append)
+        self.addCleanup(QgsProject.instance().layersRemoved.disconnect, removed.append)
+        self.w._close_run()
+        self.assertEqual(len(removed), 1)
+
     def test_short_lock_is_waited_for_by_renaming_not_by_partial_delete(self):
         self.run_analysis()
         name0, folder0, _params = self.latest()
